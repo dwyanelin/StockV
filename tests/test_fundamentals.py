@@ -70,6 +70,7 @@ def test_load_twse_and_tpex_caches_separately(monkeypatch):
                 "股票代號": "2330",
                 "融資今日餘額": "10,000",
                 "融資前日餘額": "9,500",
+                "融資限額": "200,000",
                 "融券今日餘額": "500",
                 "融券前日餘額": "450",
             },
@@ -80,8 +81,17 @@ def test_load_twse_and_tpex_caches_separately(monkeypatch):
                 "SecuritiesCompanyCode": "8069",
                 "MarginPurchaseBalance": "2,000",
                 "MarginPurchaseBalancePreviousDay": "2,100",
+                "MarginPurchaseUtilizationRate": "6.48",
                 "ShortSaleBalance": "100",
                 "ShortSaleBalancePreviousDay": "90",
+            },
+            {
+                "SecuritiesCompanyCode": "6488",
+                "MarginPurchaseBalance": "1,000",
+                "MarginPurchaseBalancePreviousDay": "1,000",
+                "MarginPurchaseQuota": "10,000",
+                "ShortSaleBalance": "50",
+                "ShortSaleBalancePreviousDay": "50",
             },
             {"SecuritiesCompanyCode": ""},
         ],
@@ -106,6 +116,7 @@ def test_load_twse_and_tpex_caches_separately(monkeypatch):
     assert twse.revenue["2330"].revenue_yi == pytest.approx(3000.0)
     assert twse.margin["2330"].margin_change == 500.0
     assert twse.margin["2330"].short_ratio_pct == pytest.approx(5.0)
+    assert twse.margin["2330"].margin_usage_pct == pytest.approx(5.0)
     assert fundamentals.lookup_valuation(" 2330 ").pb == 6.2
     assert fundamentals.is_cache_complete("2330") is True
 
@@ -119,6 +130,8 @@ def test_load_twse_and_tpex_caches_separately(monkeypatch):
     assert tpex.is_complete is True
     assert tpex.valuation["8069"].pe == 20.1
     assert tpex.margin["8069"].margin_change == -100.0
+    assert tpex.margin["8069"].margin_usage_pct == pytest.approx(6.48)
+    assert tpex.margin["6488"].margin_usage_pct == pytest.approx(10.0)
     assert fundamentals.lookup_valuation("8069").yield_pct == 3.1
 
     # Expire TWSE cache + empty upstream -> falls back to stale cache
@@ -236,12 +249,13 @@ def test_fetch_taiwan_us_and_errors(monkeypatch):
     with pytest.raises(fundamentals.FundamentalDataUnavailable):
         fundamentals.fetch(idx_q)
 
-    # Taiwan listed stock found + Yahoo .info ROE/EV/EBITDA enriched in parallel
+    # Taiwan listed stock found + Yahoo .info & FinMind margin cost enriched in parallel
     tw_q = StockQuote("2330", "2330.TW", "台積電", True, "TWD", "stock")
+    cached_mgn = fundamentals.MarginInfo(margin_balance=10000.0, margin_change=200.0, margin_usage_pct=5.0)
     fundamentals._caches["TWSE"] = fundamentals._TwFundCache(
         valuation={"2330": fundamentals.Valuation(pe=20.0, pb=5.0, yield_pct=2.0)},
         revenue={},
-        margin={},
+        margin={"2330": cached_mgn},
         loaded_at=time.monotonic() + 1000,
     )
     monkeypatch.setattr(
@@ -249,13 +263,35 @@ def test_fetch_taiwan_us_and_errors(monkeypatch):
         "_get_yf_info",
         lambda sym: {"sector": "Technology", "returnOnEquity": 0.42, "enterpriseToEbitda": 15.0, "marketCap": 50e12},
     )
+    monkeypatch.setattr(
+        fundamentals,
+        "_fetch_margin_cost",
+        lambda code, market: fundamentals._MarginCostEntry(
+            cost=1000.0, pnl_pct=5.0, maintenance_ratio_pct=175.0, loaded_at=time.monotonic()
+        ),
+    )
     rep_tw = fundamentals.fetch(tw_q)
     assert rep_tw.valuation.pe == 20.0
     assert rep_tw.roe_pct == pytest.approx(42.0)
     assert rep_tw.ev_ebitda == pytest.approx(15.0)
     assert rep_tw.market_cap == pytest.approx(50e12)
+    assert rep_tw.margin.margin_cost == pytest.approx(1000.0)
+    assert rep_tw.margin.margin_pnl_pct == pytest.approx(5.0)
+    assert rep_tw.margin.maintenance_ratio_pct == pytest.approx(175.0)
+    assert cached_mgn.margin_cost is None  # cached object is not mutated
     assert rep_tw.is_complete is True
     assert fundamentals.is_cache_complete("2330") is True
+
+    # Taiwan stock when market cache has no MarginInfo but FinMind provides margin cost
+    fundamentals._caches["TWSE"] = fundamentals._TwFundCache(
+        valuation={"2330": fundamentals.Valuation(pe=20.0)},
+        revenue={},
+        margin={},
+        loaded_at=time.monotonic() + 1000,
+    )
+    rep_mc_only = fundamentals.fetch(tw_q)
+    assert rep_mc_only.margin is not None
+    assert rep_mc_only.margin.margin_cost == pytest.approx(1000.0)
 
     # Taiwan stock when Yahoo .info fails -> graceful degradation + marked incomplete
     fundamentals.clear_cache()
@@ -266,6 +302,7 @@ def test_fetch_taiwan_us_and_errors(monkeypatch):
         loaded_at=time.monotonic() + 1000,
     )
     monkeypatch.setattr(fundamentals, "_get_yf_info", MagicMock(side_effect=RuntimeError("rate limit")))
+    monkeypatch.setattr(fundamentals, "_fetch_margin_cost", lambda code, market: None)
     rep_partial = fundamentals.fetch(tw_q)
     assert rep_partial.valuation.pe == 20.0
     assert rep_partial.roe_pct is None
@@ -317,3 +354,104 @@ def test_fetch_taiwan_us_and_errors(monkeypatch):
     monkeypatch.setattr(fundamentals, "_get_yf_info", MagicMock(side_effect=RuntimeError("boom")))
     with pytest.raises(fundamentals.FundamentalDataUnavailable):
         fundamentals.fetch(us_q)
+
+
+def test_finmind_dataset_vwap_and_fifo_margin_cost(monkeypatch):
+    # _fetch_finmind_dataset: token included when set, non-list, and exception
+    resp = MagicMock()
+    resp.json.return_value = {"data": [{"date": "2026-12-01"}]}
+    mock_get = MagicMock(return_value=resp)
+    monkeypatch.setattr(fundamentals.requests, "get", mock_get)
+    monkeypatch.setattr(fundamentals.config, "FINMIND_API_TOKEN", "secret-tok")
+    assert fundamentals._fetch_finmind_dataset("TaiwanStockPrice", "2330", "2026-11-01") == [{"date": "2026-12-01"}]
+    assert mock_get.call_args.kwargs["params"]["token"] == "secret-tok"
+
+    monkeypatch.setattr(fundamentals.config, "FINMIND_API_TOKEN", "")
+    resp.json.return_value = {"data": "not-a-list"}
+    assert fundamentals._fetch_finmind_dataset("TaiwanStockPrice", "2330", "2026-11-01") == []
+
+    monkeypatch.setattr(fundamentals.requests, "get", MagicMock(side_effect=RuntimeError("net")))
+    assert fundamentals._fetch_finmind_dataset("TaiwanStockPrice", "2330", "2026-11-01") == []
+
+    # _daily_vwap paths: exact VWAP, typical price fallback, close-only fallback, invalid
+    assert fundamentals._daily_vwap({"Trading_Volume": 1000, "Trading_money": 105000}) == pytest.approx(105.0)
+    assert fundamentals._daily_vwap({"Trading_Volume": 0, "max": 102, "min": 98, "close": 100}) == pytest.approx(100.0)
+    assert fundamentals._daily_vwap({"close": 99.5}) == pytest.approx(99.5)
+    assert fundamentals._daily_vwap({"close": 0}) is None
+
+    # _compute_margin_cost: exact FIFO backward accumulation with partial boundary day
+    # Today balance = 150 lots.
+    # 12-02: buy 100 @ VWAP 110 -> take 100 (remaining 50)
+    # 12-01: buy 100 @ VWAP 100 -> take 50  (remaining 0 -> stop!)
+    # 11-30: buy 500 @ VWAP 50  -> ignored because balance already matched!
+    # Expected cost = (100*110 + 50*100) / 150 = 16000 / 150 = 106.6667
+    margin_rows = [
+        {"date": "2026-11-30", "MarginPurchaseBuy": 500, "MarginPurchaseTodayBalance": 200},
+        {"date": "2026-12-01", "MarginPurchaseBuy": 100, "MarginPurchaseTodayBalance": 120},
+        {"date": "2026-12-02", "MarginPurchaseBuy": 100, "MarginPurchaseTodayBalance": 150},
+    ]
+    price_rows = [
+        {"date": "", "close": 50},
+        {"date": "2026-11-30", "Trading_Volume": 1000, "Trading_money": 50000, "close": 50},
+        {"date": "2026-12-01", "Trading_Volume": 1000, "Trading_money": 100000, "close": 100},
+        {"date": "2026-12-02", "Trading_Volume": 1000, "Trading_money": 110000, "close": 112},
+    ]
+    cost, pnl, maint = fundamentals._compute_margin_cost(margin_rows, price_rows, market="TWSE")
+    assert cost == pytest.approx(16000.0 / 150.0)
+    assert pnl == pytest.approx((112.0 - cost) / cost * 100.0)
+    assert maint == pytest.approx(112.0 / (cost * 0.6) * 100.0)
+
+    # TPEx uses 50% loan ratio -> higher maintenance ratio for same price/cost
+    _, _, maint_tpex = fundamentals._compute_margin_cost(margin_rows, price_rows, market="TPEX")
+    assert maint_tpex == pytest.approx(112.0 / (cost * 0.5) * 100.0)
+
+    # Edge cases: empty, zero balance, no matching buys, missing latest close
+    assert fundamentals._compute_margin_cost([], price_rows) == (None, None, None)
+    assert fundamentals._compute_margin_cost(
+        [{"date": "2026-12-02", "MarginPurchaseBuy": 0, "MarginPurchaseTodayBalance": 0}], price_rows
+    ) == (None, None, None)
+    assert fundamentals._compute_margin_cost(
+        [{"date": "2026-12-02", "MarginPurchaseBuy": 0, "MarginPurchaseTodayBalance": 100}], price_rows
+    ) == (None, None, None)
+    cost_no_cl, pnl_no_cl, maint_no_cl = fundamentals._compute_margin_cost(
+        [{"date": "2026-12-02", "MarginPurchaseBuy": 100, "MarginPurchaseTodayBalance": 100}],
+        [{"date": "2026-12-02", "Trading_Volume": 1000, "Trading_money": 100000, "close": 0}],
+    )
+    assert cost_no_cl == pytest.approx(100.0)
+    assert pnl_no_cl is None and maint_no_cl is None
+
+
+def test_fetch_margin_cost_cache_eviction_and_timeout(monkeypatch):
+    calls = {"n": 0}
+
+    def fake_ds(dataset: str, stock_id: str, start_date: str):
+        calls["n"] += 1
+        if dataset == "TaiwanStockMarginPurchaseShortSale":
+            return [{"date": "2026-12-01", "MarginPurchaseBuy": 100, "MarginPurchaseTodayBalance": 100}]
+        return [{"date": "2026-12-01", "Trading_Volume": 1000, "Trading_money": 100000, "close": 105}]
+
+    monkeypatch.setattr(fundamentals, "_fetch_finmind_dataset", fake_ds)
+    monkeypatch.setattr(fundamentals, "_MC_CACHE_MAX_ENTRIES", 1)
+
+    e1 = fundamentals._fetch_margin_cost("2330", "TWSE")
+    assert e1 is not None and e1.cost == pytest.approx(100.0)
+    assert e1.pnl_pct == pytest.approx(5.0)
+    # Cache hit
+    e1_hit = fundamentals._fetch_margin_cost("2330", "TWSE")
+    assert e1_hit is e1 and calls["n"] == 2
+    # Eviction when exceeding max entries
+    e2 = fundamentals._fetch_margin_cost("6488", "TPEX")
+    assert e2 is not None and "TWSE:2330" not in fundamentals._mc_cache
+
+    # Empty upstream -> returns None
+    fundamentals.clear_cache()
+    monkeypatch.setattr(fundamentals, "_fetch_finmind_dataset", lambda ds, sid, sd: [])
+    assert fundamentals._fetch_margin_cost("2330", "TWSE") is None
+
+    # Timeout degrades gracefully
+    def slow_ds(ds: str, sid: str, sd: str):
+        time.sleep(0.25)
+        return []
+
+    monkeypatch.setattr(fundamentals, "_fetch_finmind_dataset", slow_ds)
+    assert fundamentals._fetch_margin_cost("2330", "TWSE", budget=0.03) is None
