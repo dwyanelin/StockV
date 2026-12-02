@@ -88,6 +88,20 @@ def test_formatting_helpers():
     assert flex._fmt_holders_chg(12500) == "+1.2萬"
     assert flex._fmt_holders_chg(-350) == "-350"
 
+    assert flex._margin_pnl_sub(None) == (None, flex._MUTED)
+    assert flex._margin_pnl_sub(3.24) == ("獲利 +3.2%", flex._UP_TW)
+    assert flex._margin_pnl_sub(-4.81) == ("套牢 -4.8%", flex._DOWN_TW)
+    assert flex._margin_pnl_sub(0.01) == ("持平 0.0%", flex._MUTED)
+
+    assert flex._maint_ratio_style(None) == ("--", flex._MUTED, None, flex._MUTED)
+    assert flex._maint_ratio_style(132.4) == ("132.4%", "#f6465d", "近追繳", "#f6465d")
+    assert flex._maint_ratio_style(142.0) == ("142.0%", "#f59e0b", "警戒區", "#f59e0b")
+    assert flex._maint_ratio_style(171.2) == ("171.2%", "#2ebd85", "安全", "#2ebd85")
+
+    assert flex._margin_usage_style(None, False) == ("--", flex._MUTED, "上市6成", flex._MUTED)
+    assert flex._margin_usage_style(0.42, False) == ("0.42%", flex._TEXT, "上市6成", flex._MUTED)
+    assert flex._margin_usage_style(32.5, True) == ("32.5%", "#f59e0b", "偏熱 · 上櫃5成", "#f59e0b")
+
 
 def test_footer_nav_variants():
     tw_nav = flex._footer_nav("2330", "K", True, "stock", kline_tf="D")
@@ -180,7 +194,17 @@ def test_fundamental_fx_overview_and_help_cards():
         quote=_tw_quote(),
         valuation=Valuation(pe=25.0, pb=6.0, yield_pct=1.8),
         revenue=MonthlyRevenue("2026/10", 3000.0, 5.0, 28.0, 31.0),
-        margin=MarginInfo(10000.0, 500.0, 400.0, -20.0, 4.0),
+        margin=MarginInfo(
+            margin_balance=10000.0,
+            margin_change=500.0,
+            short_balance=400.0,
+            short_change=-20.0,
+            short_ratio_pct=4.0,
+            margin_usage_pct=5.25,
+            margin_cost=2185.5,
+            margin_pnl_pct=5.7,
+            maintenance_ratio_pct=176.2,
+        ),
         roe_pct=41.86,
         ev_ebitda=14.90,
         market_cap=53.6e12,
@@ -191,6 +215,23 @@ def test_fundamental_fx_overview_and_help_cards():
     assert "41.86%" in tw_json
     assert "14.90x" in tw_json
     assert "53.60兆" in tw_json
+    assert "融資成本" in tw_json
+    assert "2,185.50" in tw_json
+    assert "獲利 +5.7%" in tw_json
+    assert "176.2%" in tw_json
+    assert "5.25%" in tw_json
+    assert "FIFO 均價推估" in tw_json
+
+    # MarginInfo without cost (e.g. only usage available) omits FIFO footnote cleanly
+    tpex_fund = FundamentalReport(
+        quote=StockQuote("6488", "6488.TWO", "環球晶", True, "TWD", "stock"),
+        margin=MarginInfo(margin_balance=8566.0, margin_change=131.0, margin_usage_pct=6.48),
+    )
+    f_tpex = flex.fundamental_card(tpex_fund)
+    tpex_json = json.dumps(f_tpex.to_dict(), ensure_ascii=False)
+    assert "6.48%" in tpex_json
+    assert "上櫃5成" in tpex_json
+    assert "FIFO 均價推估" not in tpex_json
 
     # Financial sector card displays '金融不適用' for EV/EBITDA
     fin_fund = FundamentalReport(

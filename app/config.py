@@ -18,3 +18,7 @@ TDCC_SNAPSHOT_URL = os.environ.get(
     "TDCC_SNAPSHOT_URL",
     "https://storage.googleapis.com/stockv-linebot-data/tdcc_latest.json",
 )
+
+# Optional FinMind API token (free tier works without token at 300 req/hr;
+# registered free token raises quota to 600 req/hr).
+FINMIND_API_TOKEN = os.environ.get("FINMIND_API_TOKEN", "").strip()

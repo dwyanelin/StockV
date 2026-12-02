@@ -134,6 +134,37 @@ def _fmt_ev_ebitda(report: FundamentalReport) -> tuple[str, str]:
     return f"{report.ev_ebitda:.2f}x", _TEXT
 
 
+def _margin_pnl_sub(pnl_pct: float | None) -> tuple[str | None, str]:
+    if pnl_pct is None:
+        return None, _MUTED
+    if pnl_pct >= 0.05:
+        return f"獲利 +{pnl_pct:.1f}%", _UP_TW
+    if pnl_pct <= -0.05:
+        return f"套牢 {pnl_pct:.1f}%", _DOWN_TW
+    return "持平 0.0%", _MUTED
+
+
+def _maint_ratio_style(ratio_pct: float | None) -> tuple[str, str, str | None, str]:
+    if ratio_pct is None:
+        return "--", _MUTED, None, _MUTED
+    val = f"{ratio_pct:.1f}%"
+    if ratio_pct < 135.0:
+        return val, "#f6465d", "近追繳", "#f6465d"
+    if ratio_pct < 150.0:
+        return val, "#f59e0b", "警戒區", "#f59e0b"
+    return val, "#2ebd85", "安全", "#2ebd85"
+
+
+def _margin_usage_style(usage_pct: float | None, is_tpex: bool) -> tuple[str, str, str, str]:
+    basis = "上櫃5成" if is_tpex else "上市6成"
+    if usage_pct is None:
+        return "--", _MUTED, basis, _MUTED
+    val = f"{usage_pct:.2f}%" if usage_pct < 10.0 else f"{usage_pct:.1f}%"
+    if usage_pct >= 25.0:
+        return val, "#f59e0b", f"偏熱 · {basis}", "#f59e0b"
+    return val, _TEXT, basis, _MUTED
+
+
 def _fmt_holders(count: int) -> str:
     if abs(count) >= 10_000:
         return f"{count / 10_000:.1f}萬"
@@ -705,6 +736,36 @@ def fundamental_card(report: FundamentalReport) -> FlexMessage:
                 ],
             }
         )
+        if any(x is not None for x in (m.margin_cost, m.maintenance_ratio_pct, m.margin_usage_pct)):
+            is_tpex = q.yahoo_symbol.endswith(".TWO")
+            pnl_sub, pnl_col = _margin_pnl_sub(m.margin_pnl_pct)
+            maint_val, maint_col, maint_sub, maint_sub_col = _maint_ratio_style(m.maintenance_ratio_pct)
+            usage_val, usage_col, usage_sub, usage_sub_col = _margin_usage_style(m.margin_usage_pct, is_tpex)
+            body.append(
+                {
+                    "type": "box",
+                    "layout": "horizontal",
+                    "spacing": "sm",
+                    "backgroundColor": _SURFACE,
+                    "cornerRadius": "md",
+                    "paddingAll": "10px",
+                    "contents": [
+                        _metric_cell("融資成本", _fmt_px(m.margin_cost), _TEXT if m.margin_cost is not None else _MUTED, sub=pnl_sub, sub_color=pnl_col),
+                        _metric_cell("推估維持率", maint_val, maint_col, sub=maint_sub, sub_color=maint_sub_col),
+                        _metric_cell("融資使用率", usage_val, usage_col, sub=usage_sub, sub_color=usage_sub_col),
+                    ],
+                }
+            )
+            if m.margin_cost is not None:
+                body.append(
+                    {
+                        "type": "text",
+                        "text": "融資成本採 FIFO 均價推估 · 維持率低於 130% 恐觸發追繳",
+                        "size": "xxs",
+                        "color": _MUTED,
+                        "wrap": True,
+                    }
+                )
 
     if not q.is_taiwan:
         body.append({"type": "separator", "color": _BORDER})
