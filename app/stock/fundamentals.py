@@ -2,8 +2,10 @@
 
 - Taiwan stocks (TWSE / TPEx fetched independently): cached OpenAPI snapshots
   for PE/PB/Yield, monthly revenue (MoM / YoY / cumulative YoY), and margin/short
-  balances, enriched in parallel with Yahoo Finance TTM ROE, EV/EBITDA, and
-  market cap (3.5s hard timeout + 6h per-symbol cache + graceful degradation).
+  balances & quota utilization, enriched in parallel with:
+  - Yahoo Finance TTM ROE, EV/EBITDA, and market cap (3.5s budget + 6h cache)
+  - FinMind v4 Open API FIFO margin buyer cost & est. maintenance ratio
+    (3.5s budget + 6h per-symbol cache + graceful degradation)
 - US stocks: Yahoo Finance .info fundamentals snapshot (incl. ROE & EV/EBITDA).
 - Financial Services sector guard: EV/EBITDA is intentionally suppressed for
   banks/financials where EBITDA is not a meaningful valuation metric.
@@ -14,11 +16,13 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import date, timedelta
 
 import requests
 import yfinance as yf
 
+from app import config
 from app.stock.data import StockQuote
 
 log = logging.getLogger(__name__)
@@ -30,6 +34,11 @@ _FETCH_BUDGET_SECONDS = 6.0
 _LOCK_TIMEOUT_SECONDS = 6.0
 _YF_INFO_BUDGET_SECONDS = 3.5
 _YF_CACHE_MAX_ENTRIES = 500
+_FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
+_FINMIND_BUDGET_SECONDS = 3.5
+_FINMIND_LOOKBACK_DAYS = 180
+_MC_CACHE_MAX_ENTRIES = 500
+_LOAN_RATIO = {"TWSE": 0.6, "TPEX": 0.5}
 
 _TWSE_URLS = {
     "val": "https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL",
@@ -69,11 +78,15 @@ class MonthlyRevenue:
 
 @dataclass
 class MarginInfo:
-    margin_balance: float | None = None   # 融資餘額 (張)
-    margin_change: float | None = None    # 融資增減 (張)
-    short_balance: float | None = None    # 融券餘額 (張)
-    short_change: float | None = None     # 融券增減 (張)
-    short_ratio_pct: float | None = None  # 券資比 (%)
+    margin_balance: float | None = None        # 融資餘額 (張)
+    margin_change: float | None = None         # 融資增減 (張)
+    short_balance: float | None = None         # 融券餘額 (張)
+    short_change: float | None = None          # 融券增減 (張)
+    short_ratio_pct: float | None = None       # 券資比 (%)
+    margin_usage_pct: float | None = None      # 融資使用率 (%)
+    margin_cost: float | None = None           # 推估融資成本 (元, FIFO 均價)
+    margin_pnl_pct: float | None = None        # 融資現價損益 (%)
+    maintenance_ratio_pct: float | None = None # 推估融資維持率 (%)
 
 
 @dataclass
@@ -118,6 +131,14 @@ class _YfMetrics:
     loaded_at: float
 
 
+@dataclass
+class _MarginCostEntry:
+    cost: float | None
+    pnl_pct: float | None
+    maintenance_ratio_pct: float | None
+    loaded_at: float
+
+
 _locks: dict[str, threading.Lock] = {
     "TWSE": threading.Lock(),
     "TPEX": threading.Lock(),
@@ -126,6 +147,8 @@ _caches: dict[str, _TwFundCache] = {}
 _yf_lock = threading.Lock()
 _yf_cache: dict[str, _YfMetrics] = {}
 _yf_incomplete_codes: set[str] = set()
+_mc_lock = threading.Lock()
+_mc_cache: dict[str, _MarginCostEntry] = {}
 
 
 def _fnum(s) -> float | None:
@@ -205,6 +228,153 @@ def _fetch_yf_metrics(yahoo_symbol: str, budget: float | None = None) -> tuple[_
     return metrics, True
 
 
+def _fetch_finmind_dataset(dataset: str, stock_id: str, start_date: str) -> list[dict]:
+    """Fetch one dataset from FinMind v4 Open API (free tier; optional token)."""
+    params = {
+        "dataset": dataset,
+        "data_id": stock_id,
+        "start_date": start_date,
+    }
+    if config.FINMIND_API_TOKEN:
+        params["token"] = config.FINMIND_API_TOKEN
+    try:
+        r = requests.get(_FINMIND_URL, params=params, headers=_HEADERS, timeout=(2.5, 3.5))
+        r.raise_for_status()
+        j = r.json()
+        data = j.get("data")
+        return data if isinstance(data, list) else []
+    except Exception:
+        log.warning("FinMind fetch failed: %s %s", dataset, stock_id, exc_info=True)
+        return []
+
+
+def _daily_vwap(row: dict) -> float | None:
+    """Compute exact daily VWAP (Trading_money / Trading_Volume), falling back to typical/close."""
+    vol = _fnum(row.get("Trading_Volume"))
+    money = _fnum(row.get("Trading_money"))
+    if vol and money and vol > 0 and money > 0:
+        return money / vol
+    hi, lo, cl = _fnum(row.get("max")), _fnum(row.get("min")), _fnum(row.get("close"))
+    if hi and lo and cl and hi > 0 and lo > 0 and cl > 0:
+        return (hi + lo + cl) / 3.0
+    return cl if (cl is not None and cl > 0) else None
+
+
+def _compute_margin_cost(
+    margin_rows: list[dict],
+    price_rows: list[dict],
+    market: str = "TWSE",
+) -> tuple[float | None, float | None, float | None]:
+    """Estimate open margin buyers' average cost via FIFO backward accumulation.
+
+    Walks backwards from the latest trading day, accumulating daily
+    `MarginPurchaseBuy` lots weighted by each day's VWAP until the current
+    `MarginPurchaseTodayBalance` is matched. Also returns:
+    - `pnl_pct`: (latest_close - cost) / cost * 100
+    - `maintenance_ratio_pct`: latest_close / (cost * loan_ratio) * 100
+      where loan_ratio is 60% (TWSE) or 50% (TPEx).
+    """
+    if not margin_rows or not price_rows:
+        return None, None, None
+
+    price_by_date: dict[str, float] = {}
+    latest_price_date = ""
+    latest_close: float | None = None
+    for row in price_rows:
+        d = str(row.get("date") or "").strip()
+        if not d:
+            continue
+        px = _daily_vwap(row)
+        if px is not None:
+            price_by_date[d] = px
+        cl = _fnum(row.get("close"))
+        if cl is not None and cl > 0 and d >= latest_price_date:
+            latest_price_date = d
+            latest_close = cl
+
+    sorted_margin = sorted(
+        margin_rows,
+        key=lambda r: str(r.get("date") or ""),
+        reverse=True,
+    )
+    balance = _fnum(sorted_margin[0].get("MarginPurchaseTodayBalance"))
+    if balance is None or balance <= 0:
+        return None, None, None
+
+    remaining = balance
+    weighted_sum = 0.0
+    accumulated = 0.0
+    for row in sorted_margin:
+        d = str(row.get("date") or "").strip()
+        buy = _fnum(row.get("MarginPurchaseBuy"))
+        px = price_by_date.get(d)
+        if buy is None or buy <= 0 or px is None:
+            continue
+        take = min(buy, remaining)
+        weighted_sum += take * px
+        accumulated += take
+        remaining -= take
+        if remaining <= 0:
+            break
+
+    if accumulated <= 0:
+        return None, None, None
+
+    cost = weighted_sum / accumulated
+    if latest_close is None or latest_close <= 0:
+        return cost, None, None
+
+    loan_ratio = _LOAN_RATIO.get(market, 0.6)
+    pnl_pct = (latest_close - cost) / cost * 100.0
+    maint_pct = (latest_close / (cost * loan_ratio)) * 100.0
+    return cost, pnl_pct, maint_pct
+
+
+def _fetch_margin_cost(
+    code: str,
+    market: str,
+    budget: float | None = None,
+) -> _MarginCostEntry | None:
+    """Fetch FinMind margin & price history in parallel with 3.5s budget and 6h cache."""
+    cache_key = f"{market}:{code}"
+    now = time.monotonic()
+    with _mc_lock:
+        cached = _mc_cache.get(cache_key)
+        if cached is not None and (now - cached.loaded_at) < _CACHE_TTL:
+            return cached
+
+    start_date = (date.today() - timedelta(days=_FINMIND_LOOKBACK_DAYS)).isoformat()
+    limit = _FINMIND_BUDGET_SECONDS if budget is None else budget
+    pool = ThreadPoolExecutor(max_workers=2)
+    f_mgn = pool.submit(_fetch_finmind_dataset, "TaiwanStockMarginPurchaseShortSale", code, start_date)
+    f_px = pool.submit(_fetch_finmind_dataset, "TaiwanStockPrice", code, start_date)
+    done, not_done = wait({f_mgn, f_px}, timeout=limit)
+    pool.shutdown(wait=False, cancel_futures=True)
+
+    if not_done:
+        log.warning("FinMind margin cost exceeded %.1fs budget for %s", limit, code)
+        return None
+
+    mgn_rows = f_mgn.result()
+    px_rows = f_px.result()
+    if not mgn_rows or not px_rows:
+        return None
+
+    cost, pnl_pct, maint_pct = _compute_margin_cost(mgn_rows, px_rows, market=market)
+    entry = _MarginCostEntry(
+        cost=cost,
+        pnl_pct=pnl_pct,
+        maintenance_ratio_pct=maint_pct,
+        loaded_at=time.monotonic(),
+    )
+    with _mc_lock:
+        _mc_cache[cache_key] = entry
+        if len(_mc_cache) > _MC_CACHE_MAX_ENTRIES:
+            oldest = min(_mc_cache.items(), key=lambda kv: kv[1].loaded_at)[0]
+            _mc_cache.pop(oldest, None)
+    return entry
+
+
 def _fetch_list(url: str) -> list[dict]:
     try:
         r = requests.get(url, headers=_HEADERS, timeout=(3, 5))
@@ -253,13 +423,16 @@ def _parse_market(market: str, raw: dict[str, list[dict]], is_complete: bool) ->
                 continue
             m_cur, m_prev = _fnum(row.get("融資今日餘額")), _fnum(row.get("融資前日餘額"))
             s_cur, s_prev = _fnum(row.get("融券今日餘額")), _fnum(row.get("融券前日餘額"))
+            m_limit = _fnum(row.get("融資限額"))
             ratio = (s_cur / m_cur * 100.0) if (m_cur and s_cur is not None and m_cur > 0) else None
+            usage = (m_cur / m_limit * 100.0) if (m_cur is not None and m_limit and m_limit > 0) else None
             mgn_map[code] = MarginInfo(
                 margin_balance=m_cur,
                 margin_change=(m_cur - m_prev) if (m_cur is not None and m_prev is not None) else None,
                 short_balance=s_cur,
                 short_change=(s_cur - s_prev) if (s_cur is not None and s_prev is not None) else None,
                 short_ratio_pct=ratio,
+                margin_usage_pct=usage,
             )
     else:
         for row in raw["val"]:
@@ -277,12 +450,17 @@ def _parse_market(market: str, raw: dict[str, list[dict]], is_complete: bool) ->
             m_cur, m_prev = _fnum(row.get("MarginPurchaseBalance")), _fnum(row.get("MarginPurchaseBalancePreviousDay"))
             s_cur, s_prev = _fnum(row.get("ShortSaleBalance")), _fnum(row.get("ShortSaleBalancePreviousDay"))
             ratio = (s_cur / m_cur * 100.0) if (m_cur and s_cur is not None and m_cur > 0) else None
+            usage = _fnum(row.get("MarginPurchaseUtilizationRate"))
+            if usage is None:
+                m_quota = _fnum(row.get("MarginPurchaseQuota"))
+                usage = (m_cur / m_quota * 100.0) if (m_cur is not None and m_quota and m_quota > 0) else None
             mgn_map[code] = MarginInfo(
                 margin_balance=m_cur,
                 margin_change=(m_cur - m_prev) if (m_cur is not None and m_prev is not None) else None,
                 short_balance=s_cur,
                 short_change=(s_cur - s_prev) if (s_cur is not None and s_prev is not None) else None,
                 short_ratio_pct=ratio,
+                margin_usage_pct=usage,
             )
 
     for row in raw["rev"]:
@@ -337,6 +515,8 @@ def clear_cache() -> None:
     with _yf_lock:
         _yf_cache.clear()
         _yf_incomplete_codes.clear()
+    with _mc_lock:
+        _mc_cache.clear()
 
 
 def is_cache_complete(code: str) -> bool:
@@ -370,12 +550,14 @@ def fetch(quote: StockQuote) -> FundamentalReport:
         market = "TPEX" if quote.yahoo_symbol.endswith(".TWO") else "TWSE"
         code = quote.ticker.upper()
 
-        # Fetch TWSE/TPEx market tables and Yahoo .info (ROE / EV/EBITDA) in parallel
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        # Fetch TWSE/TPEx tables, Yahoo .info (ROE/EV), and FinMind margin cost in parallel
+        with ThreadPoolExecutor(max_workers=3) as pool:
             mkt_fut = pool.submit(_load_market_cache, market)
             yf_fut = pool.submit(_fetch_yf_metrics, quote.yahoo_symbol)
+            mc_fut = pool.submit(_fetch_margin_cost, code, market)
             c = mkt_fut.result()
             yf_metrics, yf_ok = yf_fut.result()
+            mc = mc_fut.result()
 
         with _yf_lock:
             if yf_ok:
@@ -386,6 +568,20 @@ def fetch(quote: StockQuote) -> FundamentalReport:
         val = c.valuation.get(code)
         rev = c.revenue.get(code)
         mgn = c.margin.get(code)
+        if mc is not None and mc.cost is not None:
+            if mgn is not None:
+                mgn = replace(
+                    mgn,
+                    margin_cost=mc.cost,
+                    margin_pnl_pct=mc.pnl_pct,
+                    maintenance_ratio_pct=mc.maintenance_ratio_pct,
+                )
+            else:
+                mgn = MarginInfo(
+                    margin_cost=mc.cost,
+                    margin_pnl_pct=mc.pnl_pct,
+                    maintenance_ratio_pct=mc.maintenance_ratio_pct,
+                )
         if not any((val, rev, mgn, yf_metrics)):
             raise FundamentalDataUnavailable(quote.ticker)
         return FundamentalReport(
