@@ -11,8 +11,6 @@ Supports cohesive Flex cards for:
 """
 from __future__ import annotations
 
-from urllib.parse import urlencode
-
 import pandas as pd
 from linebot.v3.messaging import (
     FlexContainer,
@@ -250,6 +248,8 @@ def _header_row(name: str, ticker: str, badge: str) -> dict:
 
 
 def _pill_btn(label: str, cmd: str, query: str, highlighted: bool = False) -> dict:
+    cmd_u = cmd.upper()
+    sep = " " if (cmd_u in ("KW", "KM") and len(query) == 1) else ""
     return {
         "type": "box",
         "layout": "vertical",
@@ -260,9 +260,9 @@ def _pill_btn(label: str, cmd: str, query: str, highlighted: bool = False) -> di
         "paddingBottom": "7px",
         "alignItems": "center",
         "action": {
-            "type": "postback",
+            "type": "message",
             "label": label,
-            "data": urlencode({"cmd": cmd, "q": query}),
+            "text": f"{cmd_u}{sep}{query}",
         },
         "contents": [
             {
