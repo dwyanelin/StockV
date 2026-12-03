@@ -104,8 +104,21 @@ def test_formatting_helpers():
 
 
 def test_footer_nav_variants():
+    from app import main
+
     tw_nav = flex._footer_nav("2330", "K", True, "stock", kline_tf="D")
     assert len(tw_nav["contents"]) == 2  # timeframe row + primary row
+    # Every card button uses MessageAction so tapping sends a visible chat command
+    for row in tw_nav["contents"]:
+        for btn in row["contents"]:
+            action = btn["action"]
+            assert action["type"] == "message"
+            assert main._parse_command(action["text"]) is not None
+
+    # 1-letter US ticker with KW/KM includes a space so _parse_command parses cleanly
+    one_letter_btn = flex._pill_btn("週K", "KW", "F")
+    assert one_letter_btn["action"] == {"type": "message", "label": "週K", "text": "KW F"}
+    assert main._parse_command(one_letter_btn["action"]["text"]) == ("KW", "F")
 
     us_nav = flex._footer_nav("AAPL", "P", False, "stock")
     assert len(us_nav["contents"][0]["contents"]) == 4  # no 法人 button
