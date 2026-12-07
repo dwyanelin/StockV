@@ -33,7 +33,7 @@ from linebot.v3.messaging import (
 )
 from linebot.v3.webhooks import MessageEvent, PostbackEvent, TextMessageContent
 
-from app import config, flex
+from app import chart_storage, config, flex
 from app.guardrails import RateLimiter, ResponseCache
 from app.stock import aliases, charts, data, fundamentals, institutional, tw_directory
 
@@ -106,10 +106,12 @@ def _base_url() -> str:
     return config.BASE_URL or _base_url_from_request
 
 
-def _new_chart_path() -> tuple[str, str]:
-    """(filesystem path, public URL)"""
+def _render_chart(render_fn) -> str:
+    """Render a chart PNG to a temp file, publish it (GCS or local), and return its URL."""
     name = f"{uuid.uuid4().hex}.png"
-    return os.path.join(config.CHART_DIR, name), f"{_base_url()}/charts/{name}"
+    path = os.path.join(config.CHART_DIR, name)
+    render_fn(path)
+    return chart_storage.publish_chart(path, name, _base_url())
 
 
 def _cleanup_charts() -> None:
@@ -167,8 +169,7 @@ def _handle_command(kind: str, query: str) -> list:
     if kind == "T":
         if aliases.is_taiwan_market(query):
             report = institutional.fetch_market()
-            path, url = _new_chart_path()
-            charts.institutional_chart(report, path)
+            url = _render_chart(lambda p: charts.institutional_chart(report, p))
             return [flex.institutional_card(report, url)]
 
         tw = tw_directory.lookup(query)
@@ -181,16 +182,14 @@ def _handle_command(kind: str, query: str) -> list:
         else:
             return [TextMessage(text="T 指令支援台股上市/上櫃與大盤，例如 T2330、T元太、T台股")]
         report = institutional.fetch(ticker, market=market)
-        path, url = _new_chart_path()
-        charts.institutional_chart(report, path)
+        url = _render_chart(lambda p: charts.institutional_chart(report, p))
         return [flex.institutional_card(report, url)]
 
     # Dividend policy chart (D)
     if kind == "D":
         quote = data.resolve(query)
         report = data.dividends(quote)
-        path, url = _new_chart_path()
-        charts.dividend_chart(report, path)
+        url = _render_chart(lambda p: charts.dividend_chart(report, p))
         return [flex.dividend_card(report, url)]
 
     # Fundamentals / valuation / monthly revenue / margin (F)
@@ -201,17 +200,16 @@ def _handle_command(kind: str, query: str) -> list:
 
     # Intraday (P) or Candlesticks (K / KW / KM)
     quote = data.resolve(query)
-    path, url = _new_chart_path()
     if kind == "P":
         df, prev_close = data.intraday(quote)
-        charts.intraday_chart(quote, df, prev_close, path)
+        url = _render_chart(lambda p: charts.intraday_chart(quote, df, prev_close, p))
         return [flex.intraday_card(quote, df, prev_close, url)]
 
     tf = "D" if kind == "K" else kind[1]
     _, _, label = data.KLINE_SPECS[tf]
     date_fmt = "%m/%d" if tf == "D" else "%y/%m"
     df = data.kline_history(quote, timeframe=tf)
-    charts.candlestick_chart(quote, df, path, period_label=label, date_fmt=date_fmt)
+    url = _render_chart(lambda p: charts.candlestick_chart(quote, df, p, period_label=label, date_fmt=date_fmt))
     return [flex.candlestick_card(quote, df, url, timeframe=tf)]
 
 
