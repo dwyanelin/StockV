@@ -28,8 +28,10 @@
 ```
 LINE 用戶 → LINE Platform → Cloud Run (FastAPI)
                               ├─ /webhook   LINE 事件入口（驗簽 → 解析指令）
-                              ├─ /charts/*  圖表 PNG（回覆訊息中的圖片網址）
+                              ├─ /charts/*  本地開發／降級用圖表 PNG 端點
                               └─ /          健康檢查
+                         ↳ Google Cloud Storage（us-west1，stockv-linebot-charts）
+                              └─ charts/*.png  正式環境圖表靜態託管（保留 7 天自動清除）
 資料來源：Yahoo Finance（台/美股價）、台灣證交所 T86 / MI_QFIIS（法人資料）
 圖表：matplotlib + mplfinance（Noto Sans CJK 中文字型）
 ```
@@ -84,7 +86,7 @@ gcloud run services update stockv --region asia-east1 --project stockv-linebot \
 - **費用**：Cloud Run 依用量計費，個人/群組使用量幾乎落在免費額度內；LINE 用回覆訊息（reply）不計入月度推播額度。
 - **冷啟動**：閒置後第一則指令約多等 5-10 秒屬正常。
 - **記錄**：`gcloud run services logs read stockv --region asia-east1 --project stockv-linebot`
-- **圖表暫存**：PNG 存於容器 `/tmp`，30 分鐘自動清除；LINE 在回覆當下就會抓取圖片，過期不影響已傳送的訊息。
+- **圖表儲存**：正式環境將 PNG 上傳至 GCS 免費額度區 bucket（`gs://stockv-linebot-charts`，位於 `us-west1`，透過 Lifecycle 規則保留 7 天自動清除），避免 Cloud Run 休眠或重新部署造成聊天室歷史圖表失效；本地開發未設 `GCS_CHART_BUCKET` 時自動退回 `/tmp`（30 分鐘清除）。
 
 ## V2 可以加的東西
 

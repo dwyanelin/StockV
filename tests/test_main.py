@@ -112,7 +112,7 @@ def test_parse_command_empty_and_base_url(monkeypatch):
     assert main._base_url() == "https://prod.example.com"
 
 
-def test_handle_command_all_kinds(monkeypatch):
+def test_handle_command_all_kinds(tmp_path, monkeypatch):
     tw_q = data.StockQuote("2330", "2330.TW", "台積電", True, "TWD", "stock")
     df = _sample_df()
     snap = data.QuickSnapshot(tw_q, 103.0, 102.0, 102.0, 104.0, 101.0, 3000.0, "2026/11/20")
@@ -120,7 +120,9 @@ def test_handle_command_all_kinds(monkeypatch):
     div_rep = data.DividendReport(tw_q, 103.0, [data.AnnualDividend(2026, 4.0)], date(2026, 6, 1), 4.0, 4.0, 3.88)
     fund_rep = fundamentals.FundamentalReport(tw_q, valuation=fundamentals.Valuation(20.0, 5.0, 2.0))
 
-    monkeypatch.setattr(main, "_new_chart_path", lambda: ("/tmp/x.png", "https://example.test/charts/x.png"))
+    monkeypatch.setattr(config, "CHART_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "BASE_URL", "https://example.test")
+    monkeypatch.setattr(config, "GCS_CHART_BUCKET", "")
     monkeypatch.setattr(main.charts, "intraday_chart", MagicMock())
     monkeypatch.setattr(main.charts, "candlestick_chart", MagicMock())
     monkeypatch.setattr(main.charts, "institutional_chart", MagicMock())
