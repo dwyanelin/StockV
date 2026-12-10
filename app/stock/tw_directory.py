@@ -26,7 +26,22 @@ _SOURCES = (
     ("ESB", ".TWO", "https://www.tpex.org.tw/openapi/v1/tpex_esb_latest_statistics", "SecuritiesCompanyCode", "CompanyName"),
 )
 
-_ALIAS_SUFFIX_RE = re.compile(r"(?:-KY|\*)+$", re.IGNORECASE)
+_ALIAS_SUFFIX_RE = re.compile(r"(?:-KY|-DR|\*)+$", re.IGNORECASE)
+_CORP_SUFFIXES = (
+    "半導體", "微電子", "零組件", "光通訊",
+    "科技", "電子", "生技", "生醫", "醫藥", "醫療", "製藥", "藥品", "基因", "健康",
+    "工業", "光電", "光學", "精密", "國際", "材料", "能源", "綠能", "環保",
+    "資訊", "通訊", "網通", "軟體", "網路", "系統", "數位", "智慧", "創新", "數據",
+    "控股", "金控", "投資", "證券", "銀行", "保險", "人壽", "產險", "租賃", "期貨",
+    "企業", "實業", "機械", "電機", "設備", "儀器", "工程", "營造", "建設", "開發",
+    "化學", "化工", "塑膠", "紡織", "鋼鐵", "水泥", "橡膠", "造紙", "玻璃", "陶瓷",
+    "航運", "航空", "物流", "汽車", "車輛", "貿易", "百貨", "零售", "通路", "電商",
+    "食品", "餐飲", "文創", "傳媒", "媒體", "娛樂", "遊戲", "觀光", "飯店", "酒店",
+    "雷射", "晶片", "微電",
+)
+_CORP_SUFFIX_RE = re.compile(r"(?:" + "|".join(_CORP_SUFFIXES) + r")$")
+_PURE_CJK_RE = re.compile(r"^[\u4e00-\u9fff]+$")
+_MARKET_RANK = {"TWSE": 0, "TPEX": 1, "ESB": 2}
 
 
 @dataclass(frozen=True)
@@ -88,22 +103,60 @@ def _build_index(stocks: list[TwStock]) -> _DirectoryIndex:
     by_code: dict[str, TwStock] = {}
     by_name: dict[str, TwStock] = {}
     alias_candidates: dict[str, list[TwStock]] = {}
+    prefix_counts: dict[str, int] = {}
+    stripped_entries: list[tuple[TwStock, str]] = []
 
     for stock in stocks:
-        by_code.setdefault(stock.code, stock)
+        if stock.code in by_code:
+            continue
+        by_code[stock.code] = stock
         norm = _normalize(stock.name)
         by_name.setdefault(norm, stock)
 
         stripped = _ALIAS_SUFFIX_RE.sub("", norm)
+        stripped_entries.append((stock, stripped))
         if stripped and stripped != norm:
             alias_candidates.setdefault(stripped, []).append(stock)
 
-    # Only register stripped aliases (e.g. '世芯' -> '世芯-KY', '康霈' -> '康霈*')
-    # when unambiguous and not colliding with an exact stock name.
+        # Count every prefix (len >= 2) across the entire universe (incl. ETFs)
+        # so short-name aliases are ONLY registered when globally unambiguous.
+        for length in range(2, len(stripped) + 1):
+            p = stripped[:length]
+            prefix_counts[p] = prefix_counts.get(p, 0) + 1
+
+    # 1. Exact -KY / -DR / * stripped aliases (e.g. '世芯' -> '世芯-KY', '合聖科技' -> '合聖科技*')
     by_alias: dict[str, TwStock] = {}
     for alias, matches in alias_candidates.items():
         if alias not in by_name and len(matches) == 1:
             by_alias[alias] = matches[0]
+
+    # 2. Zero-side-effect corporate-suffix short names & unique >=3-char prefixes
+    #    (non-ETF equities only, AND strictly unique across all stocks + ETFs).
+    #    e.g. '合聖' -> '合聖科技*', '合聖科' -> '合聖科技*', '星宇' -> '星宇航空',
+    #    while '富邦' (matches 50+ tickers) is NEVER hijacked by '富邦科技'.
+    for stock, base in stripped_entries:
+        if stock.code.startswith("00") or len(base) < 3:
+            continue
+        corp_short = _CORP_SUFFIX_RE.sub("", base)
+        if (
+            corp_short
+            and corp_short != base
+            and len(corp_short) >= 2
+            and corp_short not in by_name
+            and corp_short not in by_alias
+            and prefix_counts.get(corp_short) == 1
+        ):
+            by_alias[corp_short] = stock
+
+        if _PURE_CJK_RE.match(base) and len(base) >= 4:
+            for length in range(3, len(base)):
+                pref = base[:length]
+                if (
+                    pref not in by_name
+                    and pref not in by_alias
+                    and prefix_counts.get(pref) == 1
+                ):
+                    by_alias[pref] = stock
 
     return _DirectoryIndex(
         by_code=by_code,
@@ -165,6 +218,33 @@ def lookup_name(name: str) -> TwStock | None:
 def lookup(query: str) -> TwStock | None:
     """Find a Taiwan stock by either code or name."""
     return lookup_code(query) or lookup_name(query)
+
+
+def search_prefix(query: str, limit: int = 6) -> list[TwStock]:
+    """Return candidate stocks whose normalized name starts with `query` (len >= 2).
+
+    Used for interactive 1-tap disambiguation when a user types an ambiguous short name
+    (e.g. '倍利' -> 倍利科 / 倍利創投, '富邦' -> 富邦金 / 富邦媒 / ...).
+    """
+    key = _normalize(query)
+    if len(key) < 2:
+        return []
+    idx = _get_index()
+    matches = [
+        stock
+        for stock in idx.by_code.values()
+        if _normalize(stock.name).startswith(key)
+    ]
+    matches.sort(
+        key=lambda s: (
+            s.code.startswith("00"),
+            not s.code.isdigit(),
+            _MARKET_RANK.get(s.market, 9),
+            len(s.name),
+            s.code,
+        )
+    )
+    return matches[:limit]
 
 
 def clear_cache() -> None:
