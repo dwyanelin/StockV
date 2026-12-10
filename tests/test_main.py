@@ -199,3 +199,41 @@ def test_on_message_help_and_invalid_postback(monkeypatch):
     # Invalid postback stays quiet
     main.on_postback(_event(postback_data="invalid=1"))
     assert len(replies) == 1
+
+
+def test_disambiguation_card_and_taifex_canonical_target(monkeypatch):
+    replies = []
+    monkeypatch.setattr(main, "_start_loading", MagicMock())
+    monkeypatch.setattr(main, "_cleanup_charts", MagicMock())
+    monkeypatch.setattr(main, "_reply", lambda tok, msgs: replies.append(msgs))
+    monkeypatch.setattr(main, "_handle_command", MagicMock(side_effect=data.StockNotFoundError("倍利")))
+    monkeypatch.setattr(tw_directory, "lookup", lambda q: None)
+    monkeypatch.setattr(
+        tw_directory,
+        "search_prefix",
+        lambda q, limit=6: [tw_directory.TwStock("7822", "倍利科", ".TW", "TWSE")] if q == "倍利" else [],
+    )
+
+    # 1-on-1 ambiguous CJK returns interactive disambiguation Flex card
+    main._execute_and_reply(_event(), "P", "倍利", is_group=False)
+    assert len(replies) == 1
+    assert "符合「倍利」" in replies[0][0].alt_text
+
+    # 1-on-1 unknown CJK with no prefix matches returns standard not-found text
+    main.rate_limiter.reset()
+    main._execute_and_reply(_event(), "P", "不存在公司", is_group=False)
+    assert "找不到「不存在公司」" in replies[1][0].text
+
+    # Group chat stays silent on unknown CJK (zero false positives)
+    main.rate_limiter.reset()
+    main._execute_and_reply(_event(source_type="group"), "P", "倍利", is_group=True)
+    assert len(replies) == 2
+
+    # _canonical_target unifies TAIFEX futures queries
+    monkeypatch.setattr(
+        main.futures,
+        "lookup_explicit",
+        lambda q: main.futures.FuturesProduct("JBF", "4", "創意期貨", "3443", False) if q in ("創意期", "JBFFF") else None,
+    )
+    assert main._canonical_target("創意期") == "TAIFEX:JBF"
+    assert main._canonical_target("JBFFF") == "TAIFEX:JBF"

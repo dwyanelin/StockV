@@ -42,15 +42,40 @@ def test_fetch_source_handles_non_list_and_request_error(monkeypatch):
 def test_build_index_skips_ambiguous_or_colliding_aliases():
     stocks = [
         tw_directory.TwStock("1001", "甲乙", ".TW", "TWSE"),
+        tw_directory.TwStock("1001", "甲乙重複", ".TW", "TWSE"),  # duplicate code skipped
         tw_directory.TwStock("1002", "甲乙-KY", ".TW", "TWSE"),  # collides with exact name 甲乙
         tw_directory.TwStock("2001", "丙丁-KY", ".TW", "TWSE"),
         tw_directory.TwStock("2002", "丙丁*", ".TW", "TWSE"),    # ambiguous stripped alias 丙丁
         tw_directory.TwStock("3661", "世芯-KY", ".TW", "TWSE"),  # unambiguous alias 世芯
+        tw_directory.TwStock("7928", "合聖科技*", ".TWO", "ESB"),  # corporate-suffix + unique 3-char prefix
+        tw_directory.TwStock("2646", "星宇航空", ".TW", "TWSE"),
+        tw_directory.TwStock("0052", "富邦科技", ".TW", "TWSE"),   # ETF + non-unique prefix 富邦
+        tw_directory.TwStock("2881", "富邦金", ".TW", "TWSE"),
+        tw_directory.TwStock("8454", "富邦媒", ".TW", "TWSE"),
+        tw_directory.TwStock("2881A", "富邦特", ".TW", "TWSE"),
+        tw_directory.TwStock("7822", "倍利科", ".TW", "TWSE"),
+        tw_directory.TwStock("7882", "倍利創投", ".TWO", "ESB"),
     ]
     idx = tw_directory._build_index(stocks)
     assert "甲乙" not in idx.by_alias
     assert "丙丁" not in idx.by_alias
     assert idx.by_alias["世芯"].code == "3661"
+    # Zero-side-effect corporate-suffix & unique >=3-char prefix aliases
+    assert idx.by_alias["合聖科技"].code == "7928"
+    assert idx.by_alias["合聖"].code == "7928"
+    assert idx.by_alias["合聖科"].code == "7928"
+    assert idx.by_alias["星宇"].code == "2646"
+    # Ambiguous / ETF prefixes are NEVER hijacked
+    assert "富邦" not in idx.by_alias
+    assert "倍利" not in idx.by_alias
+
+    # search_prefix ranks common stocks ahead of preferred shares & ETFs
+    tw_directory._cache = idx
+    fb = tw_directory.search_prefix("富邦", limit=4)
+    assert [s.code for s in fb] == ["2881", "8454", "2881A", "0052"]
+    bl = tw_directory.search_prefix("倍利", limit=4)
+    assert [s.code for s in bl] == ["7822", "7882"]
+    assert tw_directory.search_prefix("富") == []  # < 2 chars returns empty
 
 
 def test_get_index_fetches_caches_and_falls_back_on_empty(monkeypatch):

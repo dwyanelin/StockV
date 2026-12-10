@@ -47,9 +47,14 @@ def test_formatting_helpers():
     assert flex._fmt_vol(0, True) == "--"
     assert flex._fmt_vol(5_000, True) == "5張"
     assert flex._fmt_vol(25_000_000, True) == "2.50萬張"
+    assert flex._fmt_vol(480, True, "futures") == "480口"
+    assert flex._fmt_vol(15_000, True, "futures") == "1.50萬口"
     assert flex._fmt_vol(2_500_000, False) == "2.50M"
     assert flex._fmt_vol(2_500, False) == "2.5K"
     assert flex._fmt_vol(500, False) == "500"
+
+    assert flex._nav_query(StockQuote("JBF", "TAIFEX:JBF", "創意期貨", True, "TWD", "futures")) == "JBF00"
+    assert flex._nav_query(_tw_quote()) == "2330"
 
     assert flex._fmt_inst(0, 1e8, "億元") == "0.0"
     assert flex._fmt_inst(2.5e8, 1e8, "億元") == "+2.5"
@@ -286,3 +291,14 @@ def test_fundamental_fx_overview_and_help_cards():
     h_msg = flex.help_card()
     assert "指令說明" in h_msg.alt_text
     assert h_msg.quick_reply is not None
+
+    from app.stock.tw_directory import TwStock
+    dis_msg = flex.disambiguation_card(
+        "P",
+        "倍利",
+        [TwStock("7822", "倍利科", ".TW", "TWSE"), TwStock("7882", "倍利創投", ".TWO", "ESB")],
+    )
+    dis_json = json.dumps(dis_msg.to_dict(), ensure_ascii=False)
+    assert "符合「倍利」" in dis_json
+    assert "7822" in dis_json
+    assert "倍利創投" in dis_json

@@ -35,7 +35,7 @@ from linebot.v3.webhooks import MessageEvent, PostbackEvent, TextMessageContent
 
 from app import chart_storage, config, flex
 from app.guardrails import RateLimiter, ResponseCache
-from app.stock import aliases, charts, data, fundamentals, institutional, tw_directory
+from app.stock import aliases, charts, data, fundamentals, futures, institutional, tw_directory
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("stockv")
@@ -214,7 +214,7 @@ def _handle_command(kind: str, query: str) -> list:
 
 
 def _canonical_target(query: str) -> str:
-    """Normalize stock name / alias / code to a canonical key for cooldown & caching."""
+    """Normalize stock name / alias / code / TAIFEX future to a canonical key."""
     q = query.strip()
     if aliases.is_fx_overview(q):
         return "FX_OVERVIEW"
@@ -224,6 +224,9 @@ def _canonical_target(query: str) -> str:
     tw = tw_directory.lookup(q)
     if tw is not None:
         return tw.code.upper()
+    fut = futures.lookup_explicit(q)
+    if fut is not None:
+        return f"TAIFEX:{fut.cid}"
     return q.upper()
 
 
@@ -260,8 +263,16 @@ def _execute_and_reply(event, kind: str, query: str, is_group: bool) -> None:
         rate_limiter.release_group_slot(group_id, kind, target_key)
         if is_group and _HAS_CJK.search(query):
             return  # avoid false positives on casual Chinese chat in groups
-        messages = [TextMessage(
-            text=f"❓ 找不到「{query}」的報價資料，請確認代號或名稱是否正確。")]
+        if not is_group and _HAS_CJK.search(query):
+            matches = tw_directory.search_prefix(query, limit=6)
+            if matches:
+                messages = [flex.disambiguation_card(kind, query, matches)]
+            else:
+                messages = [TextMessage(
+                    text=f"❓ 找不到「{query}」的報價資料，請確認代號或名稱是否正確。")]
+        else:
+            messages = [TextMessage(
+                text=f"❓ 找不到「{query}」的報價資料，請確認代號或名稱是否正確。")]
     except institutional.InstitutionalDataUnavailable:
         rate_limiter.release_group_slot(group_id, kind, target_key)
         messages = [TextMessage(
@@ -297,11 +308,12 @@ def on_message(event: MessageEvent) -> None:
 
     parsed = _parse_command(text)
     if not parsed:
-        # In 1-on-1 chats, allow bare stock code/name or alias (e.g. '2330', '玉晶光', '台股', '外匯')
+        # In 1-on-1 chats, allow bare stock code/name, alias, or TAIFEX future
         if not is_group and (
             aliases.is_fx_overview(text)
             or aliases.lookup(text) is not None
             or tw_directory.lookup(text) is not None
+            or futures.lookup_explicit(text) is not None
         ):
             parsed = ("#", text)
         else:
