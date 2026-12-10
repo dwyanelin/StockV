@@ -22,6 +22,7 @@ _ENTRIES: list[tuple[tuple[str, ...], AssetAlias]] = [
     (("台股", "臺股", "大盤", "加權", "加權指數", "TSE", "TWII", "TAIEX"), _MARKET_TW),
     (("台指期", "臺指期", "大台", "大臺", "TXF", "台指"), AssetAlias("台指期", "TAIFEX:TXF", "台指期", True, "TWD", "futures")),
     (("小台", "小臺", "小台指", "小臺指", "MXF", "MTX"), AssetAlias("小台", "TAIFEX:MXF", "小台指", True, "TWD", "futures")),
+    (("微台", "微臺", "微台指", "微臺指", "微台期", "微臺期"), AssetAlias("微台", "TAIFEX:TMF", "微台指期", True, "TWD", "futures")),
     # US Index Futures
     (("小那", "那指期", "納指期", "NQ", "NQ=F"), AssetAlias("NQ", "NQ=F", "那斯達克期貨", False, "USD", "futures")),
     (("小標普", "標普期", "ES", "ES=F"), AssetAlias("ES", "ES=F", "S&P 500 期貨", False, "USD", "futures")),

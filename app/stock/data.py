@@ -117,10 +117,22 @@ def resolve(ticker: str) -> StockQuote:
                 )
         raise StockNotFoundError(raw)
 
+    # 3. Unambiguous TAIFEX futures (e.g. 創意期, 創意期近, 3443期, JBFFF, JBF00, JBFL6)
+    fut = futures.lookup_explicit(raw)
+    if fut is not None:
+        return StockQuote(
+            ticker=fut.cid,
+            yahoo_symbol=f"TAIFEX:{fut.cid}",
+            name=fut.name,
+            is_taiwan=True,
+            currency="TWD",
+            asset_type="futures",
+        )
+
     if _HAS_CJK.search(raw):
         raise StockNotFoundError(raw)
 
-    # 3. Direct Yahoo symbol (US stocks or fallback Taiwan numeric code)
+    # 4. Direct Yahoo symbol (US stocks or fallback Taiwan numeric code)
     code = raw.upper()
     is_taiwan = code.isdigit()
     candidates = [f"{code}.TW", f"{code}.TWO"] if is_taiwan else [code]
@@ -143,6 +155,19 @@ def resolve(ticker: str) -> StockQuote:
             currency=currency,
             asset_type="stock",
         )
+
+    # 5. Fallback: bare TAIFEX CID (e.g. JBF, CDF, QFF) only when no US ticker matched
+    if not is_taiwan:
+        fut_cid = futures.lookup_by_cid(code)
+        if fut_cid is not None:
+            return StockQuote(
+                ticker=fut_cid.cid,
+                yahoo_symbol=f"TAIFEX:{fut_cid.cid}",
+                name=fut_cid.name,
+                is_taiwan=True,
+                currency="TWD",
+                asset_type="futures",
+            )
 
     raise StockNotFoundError(raw)
 
@@ -246,8 +271,17 @@ def intraday(quote: StockQuote) -> tuple[pd.DataFrame, float | None]:
 def kline_history(quote: StockQuote, timeframe: str = "D") -> pd.DataFrame:
     """OHLCV history for daily ('D'), weekly ('W'), or monthly ('M') candlestick charts."""
     if quote.yahoo_symbol.startswith("TAIFEX:"):
-        # Fallback to Taiwan spot index (^TWII) for multi-month K-line charts
-        quote = StockQuote(quote.ticker, "^TWII", f"{quote.name} (參考加權)", True, "TWD", "index")
+        cid = quote.yahoo_symbol.split(":", 1)[1]
+        spot_sym = "^TWII"
+        spot_label = "參考加權"
+        if cid not in ("TXF", "MXF", "TMF"):
+            prod = futures.get_product(cid)
+            if prod is not None and prod.spot_id:
+                tw = tw_directory.lookup_code(prod.spot_id)
+                spot_sym = tw.yahoo_symbol if tw is not None else f"{prod.spot_id}.TW"
+                spot_label = f"參考現貨 {prod.spot_id}"
+        quote.name = f"{quote.name} ({spot_label})"
+        quote = StockQuote(quote.ticker, spot_sym, quote.name, True, "TWD", "index")
     tf = timeframe.upper()
     period, interval, _ = KLINE_SPECS.get(tf, KLINE_SPECS["D"])
     tk = yf.Ticker(quote.yahoo_symbol)

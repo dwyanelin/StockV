@@ -23,6 +23,7 @@ from linebot.v3.messaging import (
 from app.stock.data import DividendReport, QuickSnapshot, StockQuote, intraday_total_volume
 from app.stock.fundamentals import FundamentalReport, Valuation
 from app.stock.institutional import InstReport
+from app.stock.tw_directory import TwStock
 
 _BG = "#131926"
 _SURFACE = "#1c2436"
@@ -46,9 +47,13 @@ def _fmt_px(val: float | None) -> str:
     return f"{val:,.2f}"
 
 
-def _fmt_vol(shares: float, is_taiwan: bool) -> str:
+def _fmt_vol(shares: float, is_taiwan: bool, asset_type: str = "stock") -> str:
     if shares <= 0:
         return "--"
+    if is_taiwan and asset_type == "futures":
+        if shares >= 10000:
+            return f"{shares / 10000:.2f}萬口"
+        return f"{shares:,.0f}口"
     if is_taiwan:
         lots = shares / 1000.0
         if lots >= 10000:
@@ -59,6 +64,14 @@ def _fmt_vol(shares: float, is_taiwan: bool) -> str:
     if shares >= 1_000:
         return f"{shares / 1_000:.1f}K"
     return f"{shares:,.0f}"
+
+
+def _nav_query(q: StockQuote) -> str:
+    """Return collision-free postback query (TAIFEX futures use '<CID>00')."""
+    if q.yahoo_symbol.startswith("TAIFEX:"):
+        cid = q.yahoo_symbol.split(":", 1)[1]
+        return f"{cid}00"
+    return q.ticker
 
 
 def _fmt_inst(val: float, scale: float, unit: str) -> str:
@@ -417,7 +430,7 @@ def quote_card(snap: QuickSnapshot, valuation: Valuation | None = None) -> FlexM
                 _metric_cell("開盤", _fmt_px(snap.open_price)),
                 _metric_cell("最高", _fmt_px(snap.high_price), up),
                 _metric_cell("最低", _fmt_px(snap.low_price), down),
-                _metric_cell("成交量", _fmt_vol(snap.volume, q.is_taiwan)),
+                _metric_cell("成交量", _fmt_vol(snap.volume, q.is_taiwan, q.asset_type)),
             ],
         },
     ]
@@ -437,7 +450,7 @@ def quote_card(snap: QuickSnapshot, valuation: Valuation | None = None) -> FlexM
         )
     body.append({"type": "text", "text": f"資料日期 {snap.as_of} · 點下方按鈕切換圖表", "size": "xxs", "color": _MUTED})
 
-    footer = _footer_nav(q.ticker, "#", q.is_taiwan, q.asset_type)
+    footer = _footer_nav(_nav_query(q), "#", q.is_taiwan, q.asset_type)
     alt = f"{q.name} ({q.ticker}) {_fmt_px(snap.price)} {sign}{_fmt_px(chg)} ({sign}{pct:.2f}%)"
     return _wrap_bubble(body, footer, alt, chart_url=None, size="kilo")
 
@@ -481,12 +494,12 @@ def intraday_card(
                 _metric_cell("開盤", _fmt_px(open_px)),
                 _metric_cell("最高", _fmt_px(high_px), up),
                 _metric_cell("最低", _fmt_px(low_px), down),
-                _metric_cell("成交量", _fmt_vol(total_vol, quote.is_taiwan)),
+                _metric_cell("成交量", _fmt_vol(total_vol, quote.is_taiwan, quote.asset_type)),
             ],
         },
         {"type": "text", "text": f"更新時間 {ts} · 點擊圖表看原圖", "size": "xxs", "color": _MUTED},
     ]
-    footer = _footer_nav(quote.ticker, "P", quote.is_taiwan, quote.asset_type)
+    footer = _footer_nav(_nav_query(quote), "P", quote.is_taiwan, quote.asset_type)
     alt = f"{quote.name} ({quote.ticker}) {_fmt_px(last)} {sign}{_fmt_px(chg)} ({sign}{pct:.2f}%)"
     return _wrap_bubble(body, footer, alt, chart_url=chart_url)
 
@@ -543,7 +556,7 @@ def candlestick_card(
         },
         {"type": "text", "text": f"資料截至 {day_str} · 點擊圖表看原圖", "size": "xxs", "color": _MUTED},
     ]
-    footer = _footer_nav(quote.ticker, "K", quote.is_taiwan, quote.asset_type, kline_tf=tf)
+    footer = _footer_nav(_nav_query(quote), "K", quote.is_taiwan, quote.asset_type, kline_tf=tf)
     alt = f"{quote.name} ({quote.ticker}) {badges.get(tf, '日K')} 收 {_fmt_px(last)} ({sign}{pct:.2f}%)"
     return _wrap_bubble(body, footer, alt, chart_url=chart_url)
 
@@ -829,6 +842,85 @@ def fx_overview_card(snapshots: list[QuickSnapshot]) -> FlexMessage:
         ],
     }
     return _wrap_bubble(rows, footer, "國際主要匯率即時總覽", chart_url=None, size="kilo")
+
+
+def disambiguation_card(cmd: str, query: str, matches: list[TwStock]) -> FlexMessage:
+    """Interactive 1-tap disambiguation card when a short Chinese name matches multiple stocks."""
+    cmd_u = cmd.upper()
+    mkt_labels = {"TWSE": "上市", "TPEX": "上櫃", "ESB": "興櫃"}
+    rows: list[dict] = [
+        _header_row(f"符合「{query}」的標的", f"{len(matches)} 筆", "請點選"),
+        {"type": "separator", "color": _BORDER},
+    ]
+    for stock in matches:
+        mkt = mkt_labels.get(stock.market, stock.market)
+        rows.append(
+            {
+                "type": "box",
+                "layout": "horizontal",
+                "alignItems": "center",
+                "backgroundColor": _SURFACE,
+                "cornerRadius": "md",
+                "paddingAll": "10px",
+                "spacing": "sm",
+                "action": {
+                    "type": "message",
+                    "label": f"{stock.name} {stock.code}"[:40],
+                    "text": f"{cmd_u}{stock.code}",
+                },
+                "contents": [
+                    {
+                        "type": "text",
+                        "text": stock.name,
+                        "size": "sm",
+                        "weight": "bold",
+                        "color": _TEXT,
+                        "flex": 1,
+                        "adjustMode": "shrink-to-fit",
+                    },
+                    {
+                        "type": "text",
+                        "text": mkt,
+                        "size": "xxs",
+                        "color": _MUTED,
+                        "flex": 0,
+                    },
+                    {
+                        "type": "text",
+                        "text": stock.code,
+                        "size": "sm",
+                        "weight": "bold",
+                        "color": _ACCENT,
+                        "flex": 0,
+                    },
+                ],
+            }
+        )
+    rows.append(
+        {
+            "type": "text",
+            "text": f"點一下立即執行 {cmd} 查詢 · 下次可直接輸入代號",
+            "size": "xxs",
+            "color": _MUTED,
+            "wrap": True,
+        }
+    )
+    bubble = {
+        "type": "bubble",
+        "size": "kilo",
+        "body": {
+            "type": "box",
+            "layout": "vertical",
+            "spacing": "sm",
+            "paddingAll": "14px",
+            "backgroundColor": _BG,
+            "contents": rows,
+        },
+    }
+    return FlexMessage(
+        alt_text=f"找到多筆符合「{query}」的標的，請點選查詢",
+        contents=FlexContainer.from_dict(bubble),
+    )
 
 
 def help_card() -> FlexMessage:
