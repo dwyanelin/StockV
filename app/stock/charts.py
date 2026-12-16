@@ -58,6 +58,44 @@ def _colors(is_taiwan: bool) -> tuple[str, str]:
     return ("#f6465d", "#2ebd85") if is_taiwan else ("#2ebd85", "#f6465d")
 
 
+def split_line_at_ref(
+    xs, ys, ref: float
+) -> tuple[list[float], list[float], list[float]]:
+    """Split a polyline (xs, ys) at y = ref with exact linear crossing points.
+
+    Returns ``(x_out, y_above, y_below)`` where ``y_above`` keeps points >= ref
+    (NaN elsewhere) and ``y_below`` keeps points <= ref (NaN elsewhere). Every
+    segment that strictly crosses ``ref`` gets an interpolated ``(x_cross, ref)``
+    inserted so both colored polylines meet seamlessly right on the baseline.
+    """
+    n = len(xs)
+    if n == 0:
+        return [], [], []
+
+    x_out: list[float] = []
+    y_above: list[float] = []
+    y_below: list[float] = []
+    nan = float("nan")
+
+    def _append(xv: float, yv: float) -> None:
+        x_out.append(xv)
+        y_above.append(yv if yv >= ref else nan)
+        y_below.append(yv if yv <= ref else nan)
+
+    for i in range(n):
+        xi = float(xs[i])
+        yi = float(ys[i])
+        if i > 0:
+            x0 = float(xs[i - 1])
+            y0 = float(ys[i - 1])
+            if (y0 < ref < yi) or (y0 > ref > yi):
+                frac = (ref - y0) / (yi - y0)
+                _append(x0 + frac * (xi - x0), ref)
+        _append(xi, yi)
+
+    return x_out, y_above, y_below
+
+
 def _fmt_price(val: float, _pos=None) -> str:
     if abs(val) >= 1000:
         return f"{val:,.0f}"
@@ -178,8 +216,13 @@ def intraday_chart(
     fig.subplots_adjust(top=0.84, bottom=0.09, left=0.04, right=0.89)
     _style_ax(ax, right_axis=True)
 
-    # Split-color area fill relative to previous close
-    ax.plot(close.index, close.values, color=color, linewidth=1.8, zorder=4)
+    # Split-color price line and area fill relative to previous close
+    x_line, y_above, y_below = split_line_at_ref(
+        mdates.date2num(close.index), close.values, ref
+    )
+    line_dates = mdates.num2date(x_line, tz=close.index.tz)
+    ax.plot(line_dates, y_below, color=down, linewidth=1.8, solid_capstyle="round", zorder=4.0)
+    ax.plot(line_dates, y_above, color=up, linewidth=1.8, solid_capstyle="round", zorder=4.1)
     ax.fill_between(
         close.index, close.values, ref,
         where=(close.values >= ref), interpolate=True, color=up, alpha=0.16, zorder=2,
@@ -207,16 +250,18 @@ def intraday_chart(
     pad = max((y_max - y_min) * 0.14, y_max * 0.003, 0.01)
     ax.set_ylim(y_min - pad, y_max + pad)
 
-    ax.scatter([hi_idx], [close.loc[hi_idx]], color=up, s=22, zorder=5)
+    hi_val = float(close.loc[hi_idx])
+    lo_val = float(close.loc[lo_idx])
+    ax.scatter([hi_idx], [hi_val], color=up if hi_val >= ref else down, s=22, zorder=5)
     ax.annotate(
         f"高 {high_px:,.2f}",
-        xy=(hi_idx, close.loc[hi_idx]), xytext=(0, 7), textcoords="offset points",
+        xy=(hi_idx, hi_val), xytext=(0, 7), textcoords="offset points",
         color=TEXT, fontsize=8, ha="center", va="bottom",
     )
-    ax.scatter([lo_idx], [close.loc[lo_idx]], color=down, s=22, zorder=5)
+    ax.scatter([lo_idx], [lo_val], color=up if lo_val >= ref else down, s=22, zorder=5)
     ax.annotate(
         f"低 {low_px:,.2f}",
-        xy=(lo_idx, close.loc[lo_idx]), xytext=(0, -11), textcoords="offset points",
+        xy=(lo_idx, lo_val), xytext=(0, -11), textcoords="offset points",
         color=TEXT, fontsize=8, ha="center", va="top",
     )
 
