@@ -1,96 +1,108 @@
-# StockV — LINE 跨市場股票與期貨查詢機器人
+# StockV
 
-在 LINE 聊天（含群組）輸入簡單指令，立刻取得深色專業圖表、三大法人與集保籌碼、以及基本面與資券分析，零登入、免切換 App。
+Stateless LINE stock, futures, and cross-asset analytics bot (`@564vgteu`) delivering instant dark-mode Flex cards and TradingView-inspired charts inside 1-on-1 DMs and group chats — zero login, zero database, and zero context-switching out of LINE.
 
-<p>
-  <b>加好友：</b>LINE ID <code>@564vgteu</code>（帳號名稱 StockV）
-</p>
+## Current Highlights (v2.1)
 
-## 指令
+| Command | Capability | Examples |
+| :--- | :--- | :--- |
+| `#` + code/name | Instant zero-chart quote card (bare code/name/futures allowed in 1-on-1 DMs) | `#2330`, `#台積電`, `#台指期`, `#BTC` |
+| `P` + code/name | Intraday split-color line & volume chart (auto `日盤`/`夜盤` for TAIFEX; `P外匯` FX table) | `P2330`, `P創意期`, `P台股`, `P外匯` |
+| `K` / `KW` / `KM` | 6-month daily / 2-year weekly / 5-year monthly candlesticks (`MA5`/`20`/`60` + volume) | `K2330`, `KW台積電`, `KMAAPL` |
+| `T` + code/name | 10-day institutional flows (`TWSE` / `TPEx` / `台股`) + foreign holding % + weekly TDCC whale dispersion | `T2330`, `T元太`, `T台股` |
+| `D` + code/name | 10-year annual cash dividend policy, 5-year average, and trailing 12-month yield chart | `D2330`, `D0050`, `DAAPL` |
+| `F` + code/name | Valuation (`PE`/`PB`/Yield/`ROE`/`EV/EBITDA`/Market Cap), monthly revenue, and FIFO margin cost & maintenance ratio | `F2330`, `F玉晶光`, `FAAPL` |
+| `help` / `指令` | Interactive command guide card with 1-tap Quick Reply chips | `help`, `指令` |
 
-| 指令 | 功能 | 範例 |
-|------|------|------|
-| `#` + 代號/名稱 | 極速報價卡（私訊可直接輸入代號/股名/期貨） | `#2330`、`#台積電`、`#台指期`、`#BTC` |
-| `P` + 代號/名稱 | 當日即時走勢圖（含分時量；期貨自動切換日/夜盤） | `P2330`、`P創意期`、`P台股`、`P外匯` |
-| `K` / `KW` / `KM` + 代號/名稱 | 日 K（6月）/ 週 K（2年）/ 月 K（5年） | `K2330`、`KW台積電`、`KMAAPL` |
-| `T` + 代號/名稱 | 三大法人買賣超（上市 / 上櫃 / 大盤）＋集保大戶與股東人數週變化 | `T2330`、`T元太`、`T台股` |
-| `D` + 代號/名稱 | 歷年股利政策與預估殖利率 | `D2330`、`D0050`、`DAAPL` |
-| `F` + 代號/名稱 | 基本面（估值 / ROE / EV/EBITDA / 月營收 / 資券餘額、推估融資成本與維持率） | `F2330`、`F玉晶光`、`FAAPL` |
-| `help` / `指令` | 顯示使用說明與快捷按鈕 | |
+- **Cross-Market Coverage**: Taiwan equities & ETFs (`TWSE` / `TPEx` / `ESB` by code, official Chinese name, or unambiguous short name like `星宇`; 1-tap disambiguation card in DMs for ambiguous prefixes), **380+ TAIFEX futures** across index/stock/mini-stock/ETF/FX/commodity contracts, US equities/ETFs, global indices & US index futures (`SOX`, `SP500`, `NASDAQ`, `NQ`), forex (`USD/TWD`, `日圓`, `P外匯`), commodities (`黃金`, `原油`), and crypto (`BTC`, `ETH`).
+- **Group-Friendly & Transparent UX**: 1-tap `MessageAction` navigation footers post visible commands for group accountability while staying completely silent on casual non-command chat.
+- **Taiwan Market Fidelity**: Regional color conventions (Taiwan red-up / green-down; US/international green-up / red-down), seamless baseline-interpolated intraday lines, `13:30` Taiwan closing call auction preservation, and sector-aware financial guards (`金融不適用` for bank/financial `EV/EBITDA`).
 
-- **跨市場全商品覆蓋**：支援台股上市/上櫃/興櫃代號與中文股名（含無歧義公司簡稱自動對應，如 `星宇`、`京元`；私訊輸入重名前綴時自動顯示一鍵選股卡）、期交所 **380+ 檔期貨**（大小微台、電子/金融期、個股期與小型個股期，如 `創意期`、`小台積電期`、`JBFFF`，日夜盤自動切換）、大盤（`台股`）、美股、國際指數與美股期貨（`SOX`/`SP500`/`NASDAQ`/`NQ`）、匯率（`外匯`/`USD/TWD`/`日圓`）、原物料（`黃金`/`原油`）與加密貨幣（`BTC`/`ETH`）。
-- **一鍵切換與群組友善**：卡片底部提供一鍵切換按鈕（走勢 / 日K / 週K / 月K / 法人 / 股利 / 基本面），點擊後以公開指令送出、群組互動透明；群組中只有符合指令格式的訊息會觸發回覆，未知中文詞彙保持靜默不干擾正常聊天。
-- **市場慣例忠實度**：台股與台指紅漲綠跌、美股與國際商品綠漲紅跌；當日走勢線以昨收價為基準雙色無縫切換，並完整收錄台股 `13:30` 收盤集合競價。
+## Architecture Summary & Documentation Index
 
-## 系統架構
-
-```
-LINE 用戶 → LINE Platform → Cloud Run (FastAPI, asia-east1, max-instances=1)
-                              ├─ /webhook   LINE 事件入口（驗簽 → 限流與分級快取 → 解析指令）
-                              ├─ /charts/*  本地開發／降級用圖表 PNG 端點
-                              └─ /          健康檢查
-                         ↳ Google Cloud Storage
-                              ├─ gs://stockv-linebot-charts/charts/*.png  圖表靜態託管（us-west1，保留 7 天自動清除）
-                              └─ gs://stockv-linebot-data/tdcc_latest.json 集保大戶股權分散週快照（每週六台灣區 Cloud Build 同步）
-資料來源：Yahoo Finance（台/美股價與估值）、TWSE / TPEx OpenAPI（台股名錄、三大法人、估值、月營收、資券）、
-         期交所 TAIFEX MIS（380+ 期貨即時報價與 1 分 K）、FinMind（融資 FIFO 成本與維持率推估）、集保結算所 TDCC（千張/四百張大戶與股東人數）
-圖表：matplotlib + mplfinance（Noto Sans CJK 中文字型，TradingView 風格深色主題）
+```text
+LINE Client ──► LINE Messaging API ──► Cloud Run (FastAPI, asia-east1, max-instances=1)
+                                         ├─ POST /webhook      Signature check ─► RateLimiter & ResponseCache ─► Flex / PNG reply
+                                         ├─ GET  /charts/{id}  Local / fallback PNG endpoint (32-char hex UUID)
+                                         └─ GET  /             Health check ("StockV OK")
+                                    ├─► Upstream Market Feeds
+                                    │    Yahoo Finance · TWSE / TPEx OpenAPI · TAIFEX MIS · FinMind v4
+                                    └─► Google Cloud Storage
+                                         ├─ Chart PNG bucket (7-day lifecycle; immediate /tmp cleanup)
+                                         └─ Weekly TDCC whale dispersion JSON (synced Saturdays via asia-east1 Cloud Build)
 ```
 
-| 項目 | 值 |
-|------|-----|
-| GCP 專案 | `stockv-linebot` |
-| Cloud Run 服務 | `stockv`（asia-east1） |
-| 服務網址 | `https://stockv-<PROJECT_NUMBER>.asia-east1.run.app` |
-| LINE channel | StockV（channel ID <CHANNEL_ID>，LINE ID `@564vgteu`） |
+Documentation follows a strict four-tier Single Source of Truth structure:
 
-## 本地開發與測試
+- **[AGENTS.md](AGENTS.md)** — Authoritative engineering SOP, module boundaries, dependency rules, quality gates, and security constraints.
+- **[ROADMAP.md](ROADMAP.md)** — High-level version milestone index and release status tracker.
+- **[docs/v2.1-spec.md](docs/v2.1-spec.md)** — Latest active functional specification, domain formulas, and acceptance criteria (historical specs: [v2.0](docs/v2.0-spec.md), [v1.0](docs/v1.0-spec.md)).
+
+## Local Development Setup
+
+### Prerequisites
+- **Python `3.12+`** (matches production `python:3.12-slim` image)
+- **Docker `24+`** (optional, for containerized parity with `fonts-noto-cjk`)
+
+### 1. Virtual Environment & Dependencies
+```bash
+python3.12 -m venv .venv
+.venv/bin/pip install --upgrade pip
+.venv/bin/pip install -r requirements-dev.txt
+```
+
+### 2. Environment Configuration (`.env`, gitignored)
+Create a `.env` file in the repository root using credentials from the [LINE Developers Console](https://developers.line.biz/console/):
+
+```dotenv
+# Required for live LINE webhook verification and replies
+LINE_CHANNEL_SECRET=<your_line_channel_secret>
+LINE_CHANNEL_ACCESS_TOKEN=<your_line_channel_access_token>
+
+# Optional overrides (defaults shown in app/config.py)
+FINMIND_API_TOKEN=                  # Optional free FinMind token (raises quota from 300 to 600 req/hr)
+BASE_URL=                           # Public HTTPS base URL; auto-derived from Host header when unset
+GCS_CHART_BUCKET=                   # GCS bucket for persistent chart PNGs; falls back to /tmp when unset
+USER_COOLDOWN_SECONDS=4
+GROUP_CMD_COOLDOWN_SECONDS=30
+DAILY_REQUEST_LIMIT=1500
+```
+
+### 3. Git Hooks (Optional)
+No custom git hooks are tracked by default; GitHub Actions CI enforces all lint and coverage checks on every pull request. To optionally run the same checks locally before every commit:
 
 ```bash
-# Lint 與單元測試（全域及各核心模組單檔分支覆蓋率皆須 >= 90%）
-.venv/bin/ruff check app tests
-.venv/bin/pytest --cov --cov-report=term-missing
+printf '#!/bin/sh\nset -e\n.venv/bin/ruff check app tests\n.venv/bin/pytest --cov -q\n' > .git/hooks/pre-commit
+chmod +x .git/hooks/pre-commit
+```
 
-# 使用 Docker（與正式環境一致）
+## Build, Run & Quality Commands
+
+```bash
+# 1. Lint check (Ruff py312: E, F, I, UP, B)
+.venv/bin/ruff check app tests
+
+# 2. Unit tests + global & per-file >= 90% branch coverage gate (matches CI)
+.venv/bin/pytest --cov --cov-report=term-missing --cov-report=json
+.venv/bin/python -c "import json, sys; d = json.load(open('coverage.json'))['files']; bad = [(f, v['summary']['percent_covered']) for f, v in d.items() if v['summary']['percent_covered'] < 90.0]; print('\n'.join(f'FAIL {f}: {p:.2f}% < 90%' for f, p in bad)) if bad else print('All tracked files >= 90% coverage'); sys.exit(1 if bad else 0)"
+
+# 3. Run FastAPI webhook server locally
+.venv/bin/uvicorn app.main:app --reload --port 8080
+
+# 4. Build and run production Docker image (includes Noto Sans CJK fonts)
 docker build -t stockv .
 docker run --rm -p 8080:8080 --env-file .env stockv
 
-# 圖表煙霧測試（不需 LINE 憑證）
-docker run --rm -v "$PWD/tests:/srv/tests" -v "$PWD/test-output:/srv/test-output" \
-  stockv python tests/manual_test.py
+# 5. Live upstream chart smoke test (renders sample PNGs into test-output/, no LINE keys required)
+.venv/bin/python tests/manual_test.py
 ```
 
-`.env`（不進版控）必填兩個值，皆從 [LINE Developers Console](https://developers.line.biz/console/) 取得（另可選填 `FINMIND_API_TOKEN` 提升 FinMind 免費額度上限）：
+## Privacy, Deployment & Operations
 
-```
-LINE_CHANNEL_SECRET=<Basic settings 頁的 Channel secret>
-LINE_CHANNEL_ACCESS_TOKEN=<Messaging API 頁的 Channel access token>
-```
-
-## 部署與排程（CI/CD）
-
-1. **PR 與合併自動部署（`.github/workflows/ci.yml`）**：
-   - **CI 檢查**：Ruff lint + pytest 單元測試（總覆蓋率與各核心模組單檔分支覆蓋率皆須 ≥ 90%）。
-   - **智慧無金鑰部署（CD）**：合併至 `main` 且執行期檔案（`app/`、`Dockerfile`、`requirements.txt`）有變更時，透過 GCP Workload Identity Federation（OIDC，無靜態金鑰）自動部署至 Cloud Run（`max-instances=1`）並執行健康檢查驗證；純文件或測試變更會自動跳過重部署。
-2. **每週集保籌碼快照同步（`.github/workflows/sync-tdcc.yml`）**：
-   - 每週六 `08:30`（台灣時間）自動透過 OIDC 觸發台灣區（`asia-east1`）Cloud Build 執行 `scripts/sync_tdcc.py`，下載集保結算所開放資料 CSV 並計算千張/四百張大戶比例與股東人數週增減，輸出精簡 JSON 至 `gs://stockv-linebot-data/tdcc_latest.json`，讓線上 `T` 指令零延遲讀取。
-
-如需手動觸發或從本機緊急部署：
-
-```bash
-gcloud run deploy stockv --source . --region asia-east1 --project stockv-linebot --max-instances=1
-```
-
-環境變數已存在服務設定中，重新部署不會遺失。若要更改：
-
-```bash
-gcloud run services update stockv --region asia-east1 --project stockv-linebot \
-  --set-env-vars "^@^LINE_CHANNEL_SECRET=...@LINE_CHANNEL_ACCESS_TOKEN=...@BASE_URL=https://stockv-<PROJECT_NUMBER>.asia-east1.run.app"
-```
-
-## 維運備忘
-
-- **費用與限流防護**：無資料庫無狀態架構，LINE 全程使用免費回覆訊息（`reply`）不消耗月度推播額度；內建原子限流（單一用戶 4 秒冷卻防連點、群組同指令 30 秒冷卻、每日 1,500 次總量保護）與分級快取（報價/走勢 10 秒、K 線 30 秒、盤後籌碼/股利/基本面 10 分鐘），穩定落在 Cloud Run 與 GCS 免費額度內。
-- **冷啟動**：閒置縮容至 0 後第一則指令約多等 5–10 秒屬正常現象（私訊會自動顯示 LINE 原生載入動畫）。
-- **記錄查詢**：`gcloud run services logs read stockv --region asia-east1 --project stockv-linebot`
-- **圖表儲存**：正式環境將 PNG 上傳至 GCS 免費額度區 bucket（`gs://stockv-linebot-charts`，位於 `us-west1`，透過 Lifecycle 規則保留 7 天自動清除），避免 Cloud Run 休眠或重新部署造成聊天室歷史圖表失效；本地開發未設 `GCS_CHART_BUCKET` 時自動退回 `/tmp`（30 分鐘清除）。
+- **Privacy & Zero-Persistence Design**: StockV operates with zero user accounts and zero database storage. Incoming webhook events are processed ephemerally in memory and answered exclusively via free LINE `reply_message` tokens. Rendered chart PNGs expire automatically after 7 days in Cloud Storage (or 30 minutes in local `/tmp` fallback).
+- **Automated Conditional CD ([.github/workflows/ci.yml](.github/workflows/ci.yml))**: Pull requests must pass Ruff and the `>= 90%` global + per-file branch coverage gate. Merges to `main` authenticate to GCP via keyless Workload Identity Federation (OIDC), deploy to Cloud Run (`asia-east1`, `--max-instances=1`), and verify `GET /` (`StockV OK`) **only** when runtime files (`app/**`, `Dockerfile`, `requirements.txt`) change.
+- **Weekly TDCC Snapshot Sync ([.github/workflows/sync-tdcc.yml](.github/workflows/sync-tdcc.yml))**: Runs every Saturday at `00:30 UTC` (`08:30` Taiwan time) via Cloud Build in `asia-east1` ([scripts/sync_tdcc.py](scripts/sync_tdcc.py)) to publish a compact weekly shareholder dispersion JSON snapshot to Cloud Storage.
+- **Manual Cloud Run Deploy (Emergency / Bootstrap)**:
+  ```bash
+  gcloud run deploy stockv --source . --region asia-east1 --project <GCP_PROJECT_ID> --max-instances=1
+  ```
