@@ -102,6 +102,11 @@ jobs:
 
       - name: Post-deploy Health Check
         run: |
-          BODY=$(curl -fsS --retry 3 --retry-delay 3 https://stockv-129246509990.asia-east1.run.app/)
+          SERVICE_URL=$(gcloud run services describe stockv \
+            --region asia-east1 \
+            --project stockv-linebot \
+            --format 'value(status.url)')
+          test -n "$SERVICE_URL"
+          BODY=$(curl -fsS --retry 3 --retry-delay 3 "${SERVICE_URL}/")
           echo "Health check response: $BODY"
           test "$BODY" = "StockV OK"
