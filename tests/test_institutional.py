@@ -186,3 +186,27 @@ def test_fetch_market_and_fetch_twse_tpex_and_errors(monkeypatch):
     monkeypatch.setattr(institutional, "_tpex_table", lambda d: None)
     with pytest.raises(institutional.InstitutionalDataUnavailable):
         institutional.fetch("0000")
+
+
+def test_latest_market_tables(monkeypatch):
+    d1, d2 = date(2026, 12, 30), date(2026, 12, 31)
+    monkeypatch.setattr(institutional, "_recent_weekdays", lambda n: [d2, d1])
+    monkeypatch.setattr(
+        institutional,
+        "_t86_table",
+        lambda d: {"2330": ("台積電", 1000.0, 0.0, 0.0, 1000.0)} if d == d1 else None,
+    )
+    monkeypatch.setattr(
+        institutional,
+        "_tpex_table",
+        lambda d: {"5274": ("信驊", 200.0, 0.0, 0.0, 200.0)} if d == d2 else None,
+    )
+    tw_d, tw_t, tp_d, tp_t = institutional.latest_market_tables(max_weekdays=2)
+    assert tw_d == d1 and "2330" in tw_t
+    assert tp_d == d2 and "5274" in tp_t
+
+    # All holidays/unavailable returns (None, {}, None, {})
+    monkeypatch.setattr(institutional, "_t86_table", lambda d: None)
+    monkeypatch.setattr(institutional, "_tpex_table", lambda d: None)
+    assert institutional.latest_market_tables(max_weekdays=2) == (None, {}, None, {})
+

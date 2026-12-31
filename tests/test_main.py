@@ -237,3 +237,66 @@ def test_disambiguation_card_and_taifex_canonical_target(monkeypatch):
     )
     assert main._canonical_target("創意期") == "TAIFEX:JBF"
     assert main._canonical_target("JBFFF") == "TAIFEX:JBF"
+
+
+def test_ranking_commands_hub_postback_and_errors(monkeypatch):
+    from app.stock import rankings
+
+    assert main._parse_command("排行") == ("R", rankings.HUB_KEY)
+    assert main._parse_command("R高價") == ("R", "price")
+    assert main._parse_command("榜外資買") == ("R", "foreign_buy")
+    assert main._parse_command("高殖利率") == ("R", "yield")
+    assert main._parse_postback("cmd=R&q=price") == ("R", "price")
+    assert main._parse_postback("cmd=R&q=HUB") == ("R", rankings.HUB_KEY)
+    assert main._parse_postback("cmd=R&q=nope") is None
+
+    # Opening 排行 / HUB replies immediately without consuming the 4s user cooldown
+    replies = []
+    monkeypatch.setattr(main, "_reply", lambda tok, msgs: replies.append(msgs))
+    monkeypatch.setattr(main, "_start_loading", MagicMock())
+    monkeypatch.setattr(main, "_cleanup_charts", MagicMock())
+
+    main.on_message(_event(text="排行"))
+    assert len(replies) == 1
+    assert "排行榜總覽" in replies[0][0].alt_text
+
+    # Postback HUB also opens directly
+    main.on_postback(_event(postback_data="cmd=R&q=HUB"))
+    assert len(replies) == 2
+    assert "排行榜總覽" in replies[1][0].alt_text
+
+    # Immediately tapping a board after 排行 is NOT throttled
+    sample_report = rankings.RankingReport(
+        board=rankings.board_spec("price"),
+        entries=[rankings.RankingEntry(1, "5274", "信驊", "TPEX", "4,280", "+4.39%", "up")],
+        as_of="盤後 2026/12/31",
+        is_complete=True,
+    )
+    monkeypatch.setattr(rankings, "fetch", lambda key: sample_report)
+    monkeypatch.setattr(rankings, "is_cache_complete", lambda key: True)
+    main.on_message(_event(text="R高價"))
+    assert len(replies) == 3
+    assert "台股高價股排行" in replies[2][0].alt_text
+    assert main.response_cache.get("R", "RANK:PRICE") is not None
+
+    # _handle_command("R", "HUB") works directly too
+    assert "排行榜總覽" in main._handle_command("R", rankings.HUB_KEY)[0].alt_text
+
+    # Partial ranking skips 600s cache
+    main.rate_limiter.reset()
+    main.response_cache.clear()
+    monkeypatch.setattr(rankings, "is_cache_complete", lambda key: False)
+    main._execute_and_reply(_event(), "R", "price", is_group=False)
+    assert main.response_cache.get("R", "RANK:PRICE") is None
+
+    # Error handlers: RankingNotFoundError & RankingDataUnavailable
+    main.rate_limiter.reset()
+    monkeypatch.setattr(rankings, "fetch", MagicMock(side_effect=rankings.RankingNotFoundError("bad")))
+    main._execute_and_reply(_event(), "R", "bad", is_group=False)
+    assert "查無此排行榜" in replies[-1][0].text
+
+    main.rate_limiter.reset()
+    monkeypatch.setattr(rankings, "fetch", MagicMock(side_effect=rankings.RankingDataUnavailable("empty")))
+    main._execute_and_reply(_event(), "R", "price", is_group=False)
+    assert "排行榜資料暫時無法取得" in replies[-1][0].text
+

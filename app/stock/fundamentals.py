@@ -541,6 +541,14 @@ def lookup_valuation(code: str) -> Valuation | None:
     return None
 
 
+def market_tables(
+    market: str,
+) -> tuple[dict[str, Valuation], dict[str, MonthlyRevenue], dict[str, MarginInfo], bool]:
+    """Return cached (valuation, revenue, margin, is_complete) snapshots for TWSE or TPEX."""
+    c = _load_market_cache(market)
+    return c.valuation, c.revenue, c.margin, c.is_complete
+
+
 def fetch(quote: StockQuote) -> FundamentalReport:
     """Fetch fundamentals/valuation/revenue/margin for Taiwan or US stocks."""
     if quote.asset_type != "stock":

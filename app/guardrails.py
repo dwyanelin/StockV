@@ -25,6 +25,7 @@ CACHE_TTL_BY_KIND: dict[str, float] = {
     "T": 600.0,
     "D": 600.0,
     "F": 600.0,
+    "R": 600.0,
 }
 
 

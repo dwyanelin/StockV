@@ -455,3 +455,14 @@ def test_fetch_margin_cost_cache_eviction_and_timeout(monkeypatch):
 
     monkeypatch.setattr(fundamentals, "_fetch_finmind_dataset", slow_ds)
     assert fundamentals._fetch_margin_cost("2330", "TWSE", budget=0.03) is None
+
+
+def test_market_tables_returns_cached_tuple(monkeypatch):
+    fundamentals.clear_cache()
+    val = {"2330": fundamentals.Valuation(20.0, 5.0, 2.0)}
+    rev = {"2330": fundamentals.MonthlyRevenue("2026/11", 2500.0, 1.0, 30.0, 25.0)}
+    mgn = {"2330": fundamentals.MarginInfo(margin_balance=10000, margin_change=500)}
+    fundamentals._caches["TWSE"] = fundamentals._TwFundCache(val, rev, mgn, time.monotonic(), is_complete=True)
+    v, r, m, ok = fundamentals.market_tables("TWSE")
+    assert v == val and r == rev and m == mgn and ok is True
+

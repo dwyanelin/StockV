@@ -2,7 +2,7 @@
 
 Stateless LINE stock, futures, and cross-asset analytics bot (`@564vgteu`) delivering instant dark-mode Flex cards and TradingView-inspired charts inside 1-on-1 DMs and group chats — zero login, zero database, and zero context-switching out of LINE.
 
-## Current Highlights (v2.1)
+## Current Highlights (v2.2)
 
 | Command | Capability | Examples |
 | :--- | :--- | :--- |
@@ -12,6 +12,7 @@ Stateless LINE stock, futures, and cross-asset analytics bot (`@564vgteu`) deliv
 | `T` + code/name | 10-day institutional flows (`TWSE` / `TPEx` / `台股`) + foreign holding % + weekly TDCC whale dispersion | `T2330`, `T元太`, `T台股` |
 | `D` + code/name | 10-year annual cash dividend policy, 5-year average, and trailing 12-month yield chart | `D2330`, `D0050`, `DAAPL` |
 | `F` + code/name | Valuation (`PE`/`PB`/Yield/`ROE`/`EV/EBITDA`/Market Cap), monthly revenue, and FIFO margin cost & maintenance ratio | `F2330`, `F玉晶光`, `FAAPL` |
+| `R` / `排行` / `榜` | 18 post-market Taiwan ordinary-stock leaderboards (movers, institutional/TDCC whales, margin/fundamentals) with 1-tap drill-down | `排行`, `R高價`, `R外資買`, `高殖利率` |
 | `help` / `指令` | Interactive command guide card with 1-tap Quick Reply chips | `help`, `指令` |
 
 - **Cross-Market Coverage**: Taiwan equities & ETFs (`TWSE` / `TPEx` / `ESB` by code, official Chinese name, or unambiguous short name like `星宇`; 1-tap disambiguation card in DMs for ambiguous prefixes), **380+ TAIFEX futures** across index/stock/mini-stock/ETF/FX/commodity contracts, US equities/ETFs, global indices & US index futures (`SOX`, `SP500`, `NASDAQ`, `NQ`), forex (`USD/TWD`, `日圓`, `P外匯`), commodities (`黃金`, `原油`), and crypto (`BTC`, `ETH`).
@@ -36,7 +37,7 @@ Documentation follows a strict four-tier Single Source of Truth structure:
 
 - **[AGENTS.md](AGENTS.md)** — Authoritative engineering SOP, module boundaries, dependency rules, quality gates, and security constraints.
 - **[ROADMAP.md](ROADMAP.md)** — High-level version milestone index and release status tracker.
-- **[docs/v2.1-spec.md](docs/v2.1-spec.md)** — Latest active functional specification, domain formulas, and acceptance criteria (historical specs: [v2.0](docs/v2.0-spec.md), [v1.0](docs/v1.0-spec.md)).
+- **[docs/v2.2-spec.md](docs/v2.2-spec.md)** — Latest active functional specification, domain formulas, and acceptance criteria (historical specs: [v2.1](docs/v2.1-spec.md), [v2.0](docs/v2.0-spec.md), [v1.0](docs/v1.0-spec.md)).
 
 ## Local Development Setup
 

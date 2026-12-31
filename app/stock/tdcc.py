@@ -225,6 +225,11 @@ def lookup(code: str) -> TdccSummary | None:
     return _load_cache().get(key)
 
 
+def all_summaries() -> dict[str, TdccSummary]:
+    """Return a shallow copy of the cached weekly TDCC dispersion table."""
+    return dict(_load_cache())
+
+
 def clear_cache() -> None:
     """Clear the in-memory TDCC snapshot cache (used by tests)."""
     global _cache

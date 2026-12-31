@@ -105,9 +105,13 @@ def test_parse_snapshot_json_and_lookup_caching(monkeypatch):
     # Empty cache + upstream error -> returns None and caches short failure TTL
     tdcc.clear_cache()
     assert tdcc.lookup("2330") is None
+    assert tdcc.all_summaries() == {}
+
     assert tdcc._cache is not None and tdcc._cache.ttl == tdcc._FAIL_RETRY_TTL
 
     # Empty snapshot URL returns None cleanly
     tdcc.clear_cache()
     monkeypatch.setattr(config, "TDCC_SNAPSHOT_URL", "")
     assert tdcc.lookup("2330") is None
+    assert tdcc.all_summaries() == {}
+
