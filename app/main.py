@@ -9,6 +9,7 @@ Commands (case-insensitive):
   T{ticker|name}   institutional net buy/sell      e.g. T2330, T元太 (OTC), T台股 (market)
   D{ticker|name}   annual dividend & yield chart   e.g. D2330, D0050, DAAPL
   F{ticker|name}   fundamentals, revenue & margin  e.g. F2330, F玉晶光, FAAPL
+  R{board} / 排行  post-market Taiwan rankings     e.g. 排行, R高價, R外資買, 高殖利率
 """
 from __future__ import annotations
 
@@ -35,7 +36,7 @@ from linebot.v3.webhooks import MessageEvent, PostbackEvent, TextMessageContent
 
 from app import chart_storage, config, flex
 from app.guardrails import RateLimiter, ResponseCache
-from app.stock import aliases, charts, data, fundamentals, futures, institutional, tw_directory
+from app.stock import aliases, charts, data, fundamentals, futures, institutional, rankings, tw_directory
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("stockv")
@@ -63,7 +64,7 @@ _SINGLE_CMD = re.compile(
     r"^([PKTDF])(?:\s*([\u4e00-\u9fff][^\s]{0,19})|\s*(\d[0-9A-Za-z]{2,6})|([0-9A-Za-z][^\s]{0,19}))$",
     re.IGNORECASE,
 )
-_VALID_POSTBACK_CMDS = {"#", "P", "K", "KW", "KM", "T", "D", "F"}
+_VALID_POSTBACK_CMDS = {"#", "P", "K", "KW", "KM", "T", "D", "F", "R"}
 _HELP_WORDS = {"help", "幫助", "指令", "說明", "使用說明"}
 
 _base_url_from_request: str = ""
@@ -89,6 +90,10 @@ def _parse_command(text: str) -> tuple[str, str] | None:
         target = m.group(2) or m.group(3) or m.group(4)
         return m.group(1).upper(), target
 
+    rank_key = rankings.resolve_command(s)
+    if rank_key is not None:
+        return "R", rank_key
+
     return None
 
 
@@ -97,6 +102,9 @@ def _parse_postback(raw_data: str) -> tuple[str, str] | None:
     qs = parse_qs(raw_data or "")
     cmd = (qs.get("cmd") or [""])[0].strip().upper()
     query = (qs.get("q") or [""])[0].strip()
+    if cmd == "R":
+        rank_key = rankings.resolve_board_key(query)
+        return ("R", rank_key) if rank_key is not None else None
     if cmd in _VALID_POSTBACK_CMDS and query:
         return cmd, query
     return None
@@ -153,6 +161,13 @@ def _handle_command(kind: str, query: str) -> list:
     """Build LINE Flex reply messages for one command. Raises on data errors."""
     kind = kind.upper()
     query = query.strip()
+
+    # Post-market Taiwan rankings (R / 排行)
+    if kind == "R":
+        if query == rankings.HUB_KEY:
+            return [flex.ranking_hub_card()]
+        report = rankings.fetch(query)
+        return [flex.ranking_card(report)]
 
     # Special: FX overview table (P外匯 / #外匯)
     if kind in ("#", "P") and aliases.is_fx_overview(query):
@@ -238,7 +253,7 @@ def _execute_and_reply(event, kind: str, query: str, is_group: bool) -> None:
         if is_group
         else None
     )
-    target_key = _canonical_target(query)
+    target_key = f"RANK:{query.upper()}" if kind == "R" else _canonical_target(query)
 
     acq = rate_limiter.try_acquire(user_id, group_id, kind, target_key)
     if not acq.allowed:
@@ -256,8 +271,12 @@ def _execute_and_reply(event, kind: str, query: str, is_group: bool) -> None:
     try:
         _cleanup_charts()
         messages = _handle_command(kind, query)
-        # Skip 600s response cache when a fundamentals load was only partial
-        if kind != "F" or fundamentals.is_cache_complete(target_key):
+        # Skip 600s response cache when a fundamentals or ranking load was only partial
+        cacheable = (
+            (kind != "F" or fundamentals.is_cache_complete(target_key))
+            and (kind != "R" or rankings.is_cache_complete(query))
+        )
+        if cacheable:
             response_cache.set(kind, target_key, messages)
     except data.StockNotFoundError:
         rate_limiter.release_group_slot(group_id, kind, target_key)
@@ -289,6 +308,14 @@ def _execute_and_reply(event, kind: str, query: str, is_group: bool) -> None:
         rate_limiter.release_group_slot(group_id, kind, target_key)
         messages = [TextMessage(
             text=f"❓ 查不到「{query}」的基本面資料（僅支援台/美股個股）。")]
+    except rankings.RankingNotFoundError:
+        rate_limiter.release_group_slot(group_id, kind, target_key)
+        messages = [TextMessage(
+            text="❓ 查無此排行榜，請輸入「排行」查看全部 18 張榜單。")]
+    except rankings.RankingDataUnavailable:
+        rate_limiter.release_group_slot(group_id, kind, target_key)
+        messages = [TextMessage(
+            text="⚠️ 排行榜資料暫時無法取得，請稍後再試一次。")]
     except Exception:
         rate_limiter.release_group_slot(group_id, kind, target_key)
         log.exception("command failed: %s %s", kind, query)
@@ -320,6 +347,9 @@ def on_message(event: MessageEvent) -> None:
             return  # not for us — stay quiet in group chats
 
     kind, query = parsed
+    if kind == "R" and query == rankings.HUB_KEY:
+        _reply(event.reply_token, [flex.ranking_hub_card()])
+        return
     _execute_and_reply(event, kind, query, is_group)
 
 
@@ -330,6 +360,9 @@ def on_postback(event: PostbackEvent) -> None:
         return
     is_group = getattr(getattr(event, "source", None), "type", "user") != "user"
     kind, query = parsed
+    if kind == "R" and query == rankings.HUB_KEY:
+        _reply(event.reply_token, [flex.ranking_hub_card()])
+        return
     _execute_and_reply(event, kind, query, is_group)
 
 

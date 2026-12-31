@@ -214,6 +214,31 @@ def _recent_weekdays(count: int) -> list[date]:
     return weekdays
 
 
+def _latest_table(fetch_fn, max_weekdays: int = 10) -> tuple[date | None, dict[str, tuple]]:
+    """Return the most recent non-empty market table within `max_weekdays`."""
+    weekdays = _recent_weekdays(max_weekdays)
+    for start in range(0, len(weekdays), 4):
+        batch = weekdays[start : start + 4]
+        with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+            tables = list(pool.map(fetch_fn, batch))
+        for d, table in zip(batch, tables, strict=False):
+            if table:
+                return d, table
+    return None, {}
+
+
+def latest_market_tables(
+    max_weekdays: int = 10,
+) -> tuple[date | None, dict[str, tuple], date | None, dict[str, tuple]]:
+    """Fetch the latest available TWSE (T86) and TPEx (3itrade) full-market tables in parallel."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_twse = pool.submit(_latest_table, _t86_table, max_weekdays)
+        f_tpex = pool.submit(_latest_table, _tpex_table, max_weekdays)
+        twse_day, twse_tbl = f_twse.result()
+        tpex_day, tpex_tbl = f_tpex.result()
+    return twse_day, twse_tbl, tpex_day, tpex_tbl
+
+
 def fetch_market(num_days: int = 10) -> InstReport:
     """Recent TWSE market-wide institutional net buy/sell (in 億元)."""
     weekdays = _recent_weekdays(num_days + 6)

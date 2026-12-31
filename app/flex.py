@@ -20,9 +20,11 @@ from linebot.v3.messaging import (
     QuickReplyItem,
 )
 
+from app.stock import rankings
 from app.stock.data import DividendReport, QuickSnapshot, StockQuote, intraday_total_volume
 from app.stock.fundamentals import FundamentalReport, Valuation
 from app.stock.institutional import InstReport
+from app.stock.rankings import RankingReport
 from app.stock.tw_directory import TwStock
 
 _BG = "#131926"
@@ -923,6 +925,235 @@ def disambiguation_card(cmd: str, query: str, matches: list[TwStock]) -> FlexMes
     )
 
 
+def _msg_btn(label: str, text: str, highlighted: bool = False) -> dict:
+    return {
+        "type": "box",
+        "layout": "vertical",
+        "flex": 1,
+        "backgroundColor": _ACCENT if highlighted else _SURFACE,
+        "cornerRadius": "md",
+        "paddingTop": "7px",
+        "paddingBottom": "7px",
+        "alignItems": "center",
+        "action": {
+            "type": "message",
+            "label": label[:40],
+            "text": text,
+        },
+        "contents": [
+            {
+                "type": "text",
+                "text": label,
+                "size": "xs",
+                "weight": "bold",
+                "color": "#ffffff" if highlighted else _TEXT,
+                "adjustMode": "shrink-to-fit",
+            }
+        ],
+    }
+
+
+def _tone_color(tone: str) -> str:
+    if tone == "up":
+        return _UP_TW
+    if tone == "down":
+        return _DOWN_TW
+    if tone == "accent":
+        return _ACCENT
+    return _TEXT
+
+
+def ranking_hub_card() -> FlexMessage:
+    """Interactive dark-mode hub linking to all 18 post-market Taiwan ranking boards."""
+    rows: list[dict] = [
+        _header_row("台股盤後排行榜", f"{len(rankings.BOARDS)} 榜", "總覽"),
+        {
+            "type": "text",
+            "text": "上市櫃普通股合併排名 · 點任一榜單查看 Top 10",
+            "size": "xs",
+            "color": _MUTED,
+            "wrap": True,
+        },
+    ]
+
+    for cat, title, boards in rankings.boards_by_category():
+        rows.append({"type": "separator", "color": _BORDER})
+        rows.append({"type": "text", "text": title, "size": "xs", "weight": "bold", "color": _ACCENT})
+        cols = 2 if cat == "chip" else 3
+        for start in range(0, len(boards), cols):
+            chunk = boards[start : start + cols]
+            rows.append(
+                {
+                    "type": "box",
+                    "layout": "horizontal",
+                    "spacing": "xs",
+                    "contents": [_msg_btn(b.short_label, b.cmd_hint) for b in chunk],
+                }
+            )
+
+    rows.append({"type": "separator", "color": _BORDER})
+    rows.append(
+        {
+            "type": "text",
+            "text": "也可直接輸入 R高價、榜漲幅、外資買超、高殖利率等指令直達。",
+            "size": "xxs",
+            "color": _MUTED,
+            "wrap": True,
+        }
+    )
+
+    bubble = {
+        "type": "bubble",
+        "size": "mega",
+        "body": {
+            "type": "box",
+            "layout": "vertical",
+            "spacing": "sm",
+            "paddingAll": "16px",
+            "backgroundColor": _BG,
+            "contents": rows,
+        },
+    }
+    quick_reply = QuickReply(
+        items=[
+            QuickReplyItem(action=MessageAction(label="高價股", text="R高價")),
+            QuickReplyItem(action=MessageAction(label="漲幅排行", text="R漲幅")),
+            QuickReplyItem(action=MessageAction(label="成交值", text="R成交值")),
+            QuickReplyItem(action=MessageAction(label="外資買超", text="R外資買")),
+            QuickReplyItem(action=MessageAction(label="大戶週增", text="R大戶增")),
+            QuickReplyItem(action=MessageAction(label="高殖利率", text="R殖利率")),
+        ]
+    )
+    return FlexMessage(
+        alt_text="台股盤後排行榜總覽（18 張榜單）",
+        contents=FlexContainer.from_dict(bubble),
+        quick_reply=quick_reply,
+    )
+
+
+def ranking_card(report: RankingReport) -> FlexMessage:
+    """Dark-mode Top-N ranking card with 1-tap drill-down per stock row."""
+    board = report.board
+    rows: list[dict] = [
+        _header_row(board.title, f"Top {len(report.entries)}", report.as_of),
+        {"type": "separator", "color": _BORDER},
+        {
+            "type": "box",
+            "layout": "horizontal",
+            "paddingStart": "8px",
+            "paddingEnd": "8px",
+            "contents": [
+                {"type": "text", "text": "名次 / 個股", "size": "xxs", "color": _MUTED, "flex": 1},
+                {
+                    "type": "text",
+                    "text": board.metric_label,
+                    "size": "xxs",
+                    "color": _MUTED,
+                    "align": "end",
+                    "flex": 0,
+                },
+            ],
+        },
+    ]
+
+    for entry in report.entries:
+        mkt_tag = "市" if entry.market == "TWSE" else "櫃"
+        rank_color = "#f59e0b" if entry.rank <= 3 else _MUTED
+        rows.append(
+            {
+                "type": "box",
+                "layout": "horizontal",
+                "alignItems": "center",
+                "backgroundColor": _SURFACE,
+                "cornerRadius": "md",
+                "paddingAll": "8px",
+                "spacing": "sm",
+                "action": {
+                    "type": "message",
+                    "label": f"{entry.name} {entry.code}"[:40],
+                    "text": f"{board.drill_cmd}{entry.code}",
+                },
+                "contents": [
+                    {
+                        "type": "text",
+                        "text": f"{entry.rank}",
+                        "size": "sm",
+                        "weight": "bold",
+                        "color": rank_color,
+                        "width": "22px",
+                        "align": "center",
+                        "flex": 0,
+                    },
+                    {
+                        "type": "box",
+                        "layout": "vertical",
+                        "flex": 1,
+                        "contents": [
+                            {
+                                "type": "text",
+                                "text": entry.name,
+                                "size": "sm",
+                                "weight": "bold",
+                                "color": _TEXT,
+                                "adjustMode": "shrink-to-fit",
+                            },
+                            {
+                                "type": "text",
+                                "text": f"{entry.code} · {mkt_tag}",
+                                "size": "xxs",
+                                "color": _MUTED,
+                            },
+                        ],
+                    },
+                    {
+                        "type": "box",
+                        "layout": "vertical",
+                        "alignItems": "flex-end",
+                        "flex": 0,
+                        "contents": [
+                            {
+                                "type": "text",
+                                "text": entry.primary_text,
+                                "size": "sm",
+                                "weight": "bold",
+                                "color": _tone_color(entry.tone),
+                            },
+                            {
+                                "type": "text",
+                                "text": entry.secondary_text,
+                                "size": "xxs",
+                                "color": _MUTED,
+                            },
+                        ],
+                    },
+                ],
+            }
+        )
+
+    note = f"{board.note} · 點任一列查 {board.drill_cmd}"
+    if not report.is_complete:
+        note += " · 部分市場資料延遲"
+    rows.append({"type": "text", "text": note, "size": "xxs", "color": _MUTED, "wrap": True})
+
+    paired = rankings.board_spec(board.paired_key)
+    footer = {
+        "type": "box",
+        "layout": "horizontal",
+        "spacing": "sm",
+        "paddingAll": "12px",
+        "paddingTop": "4px",
+        "backgroundColor": _BG,
+        "contents": [
+            _msg_btn(f"切{paired.short_label}", paired.cmd_hint),
+            _msg_btn("排行總覽", "排行"),
+            _msg_btn("刷新", board.cmd_hint, highlighted=True),
+        ],
+    }
+    top1 = report.entries[0]
+    alt = f"{board.title} ({report.as_of}) #1 {top1.name} {top1.primary_text}"
+    return _wrap_bubble(rows, footer, alt, chart_url=None, size="mega")
+
+
 def help_card() -> FlexMessage:
     def _cmd_row(cmd: str, desc: str, example: str) -> dict:
         return {
@@ -975,6 +1206,7 @@ def help_card() -> FlexMessage:
                 _cmd_row("T", "三大法人（上市/上櫃/大盤）", "例：T2330、T元太、T台股"),
                 _cmd_row("D", "歷年股利政策與殖利率", "例：D2330、D0050、DAAPL"),
                 _cmd_row("F", "基本面（估值/月營收/資券）", "例：F2330、F玉晶光、FAAPL"),
+                _cmd_row("R / 榜", "台股盤後全市場排行 (18 榜)", "例：排行、R高價、R外資買、高殖利率"),
                 {"type": "separator", "color": _BORDER},
                 {"type": "text", "text": "點圖表看原圖，點卡片下方按鈕可一鍵切換所有視圖。", "size": "xxs", "color": _MUTED, "wrap": True},
             ],
@@ -987,12 +1219,13 @@ def help_card() -> FlexMessage:
             QuickReplyItem(action=MessageAction(label="T台股", text="T台股")),
             QuickReplyItem(action=MessageAction(label="D2330", text="D2330")),
             QuickReplyItem(action=MessageAction(label="F2330", text="F2330")),
+            QuickReplyItem(action=MessageAction(label="排行總覽", text="排行")),
             QuickReplyItem(action=MessageAction(label="P外匯", text="P外匯")),
             QuickReplyItem(action=MessageAction(label="PBTC", text="PBTC")),
         ]
     )
     return FlexMessage(
-        alt_text="StockV 指令說明：# / P / K / KW / KM / T / D / F",
+        alt_text="StockV 指令說明：# / P / K / KW / KM / T / D / F / R(排行)",
         contents=FlexContainer.from_dict(bubble),
         quick_reply=quick_reply,
     )

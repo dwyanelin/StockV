@@ -302,3 +302,61 @@ def test_fundamental_fx_overview_and_help_cards():
     assert "符合「倍利」" in dis_json
     assert "7822" in dis_json
     assert "倍利創投" in dis_json
+
+
+def test_ranking_hub_and_ranking_cards():
+    from app import main
+    from app.stock import rankings
+
+    hub = flex.ranking_hub_card()
+    assert "18 張榜單" in hub.alt_text
+    assert hub.quick_reply is not None
+    hub_dict = hub.contents.to_dict()
+    # Every button on the hub must emit a valid MessageAction parsed by main._parse_command
+    actions = []
+
+    def _collect(node, out):
+        if isinstance(node, dict):
+            if "action" in node and isinstance(node["action"], dict):
+                out.append(node["action"])
+            for v in node.values():
+                _collect(v, out)
+        elif isinstance(node, list):
+            for item in node:
+                _collect(item, out)
+
+    _collect(hub_dict, actions)
+    assert len(actions) == 18
+    for act in actions:
+        assert act["type"] == "message"
+        parsed = main._parse_command(act["text"])
+        assert parsed is not None and parsed[0] == "R"
+
+    # Ranking card with all 4 tones, top-3 + rank-4, TWSE + TPEx, and partial-data warning
+    entries = [
+        rankings.RankingEntry(1, "5274", "信驊", "TPEX", "4,280", "+4.39%", "up"),
+        rankings.RankingEntry(2, "3008", "大立光", "TWSE", "2,500", "-1.96%", "down"),
+        rankings.RankingEntry(3, "2330", "台積電", "TWSE", "1,080", "0.00%", "neutral"),
+        rankings.RankingEntry(4, "2454", "聯發科", "TWSE", "1,400", "+1.20%", "accent"),
+    ]
+    report = rankings.RankingReport(
+        board=rankings.board_spec("price"),
+        entries=entries,
+        as_of="盤後 2026/12/31",
+        is_complete=False,
+    )
+    card = flex.ranking_card(report)
+    assert "#1 信驊 4,280" in card.alt_text
+    card_json = json.dumps(card.to_dict(), ensure_ascii=False)
+    assert "部分市場資料延遲" in card_json
+    assert "5274 · 櫃" in card_json
+    assert "2330 · 市" in card_json
+
+    card_actions = []
+    _collect(card.contents.to_dict(), card_actions)
+    # 4 stock rows (#code) + 3 footer buttons (paired, 排行總覽, 刷新)
+    assert len(card_actions) == 7
+    for act in card_actions:
+        assert act["type"] == "message"
+        assert main._parse_command(act["text"]) is not None
+

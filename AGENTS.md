@@ -4,14 +4,14 @@ Authoritative engineering rulebook for **StockV**. Every contributor and AI agen
 
 ## 1. Project Context & Language Policy
 - **Product**: Stateless LINE stock & multi-asset analytics bot (`@564vgteu`) delivering instant dark-mode Flex cards and TradingView-inspired charts in 1-on-1 DMs and group chats — zero login, zero database, and zero paid push messages.
-  - **Commands**: `#` (quick quote; bare query in 1-on-1 DMs), `P` (intraday & `P外匯` FX overview), `K`/`KW`/`KM` (6mo/2y/5y candlesticks), `T` (TWSE/TPEx/market institutional flows + TDCC whale dispersion), `D` (dividend policy & yield), `F` (valuation, ROE, EV/EBITDA, monthly revenue, FIFO margin cost & maintenance ratio), and `help`/`指令`.
+  - **Commands**: `#` (quick quote; bare query in 1-on-1 DMs), `P` (intraday & `P外匯` FX overview), `K`/`KW`/`KM` (6mo/2y/5y candlesticks), `T` (TWSE/TPEx/market institutional flows + TDCC whale dispersion), `D` (dividend policy & yield), `F` (valuation, ROE, EV/EBITDA, monthly revenue, FIFO margin cost & maintenance ratio), `R`/`排行` (18 post-market Taiwan full-market leaderboards + hub), and `help`/`指令`.
   - **Assets**: Taiwan equities & ETFs (`TWSE`/`TPEx`/`ESB`), 380+ TAIFEX futures (`日盤`/`夜盤`), US equities/ETFs, global indices & US index futures, FX, crypto, and commodities.
 - **Language Policy**:
   - Communicate with the user and write user-facing LINE Flex/Text UI copy in **Taiwan Traditional Chinese (`zh-TW`)**, using native Taiwan market terminology (`本益比`, `淨值比`, `殖利率`, `三大法人`, `外資/投信/自營商`, `集保大戶`, `融資/融券`, `維持率`, `日盤/夜盤`, `張`/`口`/`億元`, `金融不適用`).
   - Write all technical documentation (`AGENTS.md`, `README.md`, `ROADMAP.md`, `docs/v*-spec.md`), source code, identifiers, docstrings, comments, Conventional Commits, and PR descriptions in **English** (preserving Taiwan domain terms and `zh-TW` UI/query examples where relevant).
 
 ## 2. Documentation Rules (Single Source of Truth)
-- **Pre-Implementation Check**: Before coding, review [ROADMAP.md](ROADMAP.md) and relevant `docs/v*-spec.md` files (when specs overlap, the latest active spec — currently [docs/v2.1-spec.md](docs/v2.1-spec.md) — takes precedence).
+- **Pre-Implementation Check**: Before coding, review [ROADMAP.md](ROADMAP.md) and relevant `docs/v*-spec.md` files (when specs overlap, the latest active spec — currently [docs/v2.2-spec.md](docs/v2.2-spec.md) — takes precedence).
 - **Conditional Sync by Change Scope** (pure bug fixes and internal refactors that do not alter specified behavior require no doc edits):
   - User-visible behavior, domain rules, or acceptance criteria changes → update the latest active `docs/v*-spec.md` (create a new `docs/vX.Y-spec.md` for a new milestone).
   - Adding/adjusting version milestones or completing major capabilities → update [ROADMAP.md](ROADMAP.md).
@@ -39,6 +39,7 @@ app/guardrails.py          -> Atomic thread-safe RateLimiter (4s user, 30s group
 app/stock/data.py          -> 5-stage symbol resolver, Yahoo/TAIFEX quotes, 13:30 TW close capture, K-line backfill, dividends
 app/stock/fundamentals.py  -> Bounded-budget TWSE/TPEx snapshots + parallel Yahoo (.info ROE/EV-EBITDA) & FinMind FIFO margin cost
 app/stock/institutional.py -> TWSE (T86, MI_QFIIS, BFI82U) & TPEx (3itrade) 10-day institutional flows + TDCC dispersion join
+app/stock/rankings.py      -> 18 post-market TWSE+TPEx ordinary-stock leaderboards (movers, institutional/TDCC whales, margin/fundamentals)
 app/stock/futures.py       -> Dynamic 380+ TAIFEX catalog (12h cache), day/night session selector, cross-midnight 1m ticks
 app/stock/tdcc.py          -> TDCC CSV parser, idempotent WoW snapshot merger, and 6h cached runtime GCS JSON loader
 app/stock/tw_directory.py  -> Parallel TWSE/TPEx/ESB directory (12h cache), globally unique short names, prefix search
@@ -47,7 +48,7 @@ app/config.py              -> Environment-driven settings (zero internal imports
 scripts/sync_tdcc.py       -> Offline weekly TDCC CSV -> compact JSON builder (imports app.stock.tdcc; runs via Cloud Build)
 ```
 
-- **Acyclic Dependency Flow**: `main` → `{flex, stock/charts, chart_storage, guardrails}` → `stock/{data, fundamentals, institutional}` → `stock/{futures, tdcc, tw_directory, aliases}` → `config`.
+- **Acyclic Dependency Flow**: `main` → `{flex, stock/charts, chart_storage, guardrails}` → `stock/rankings` → `stock/{data, fundamentals, institutional}` → `stock/{futures, tdcc, tw_directory, aliases}` → `config`.
 - **Hard Architectural & Domain Rules**:
   1. **Stateless, Zero-DB, Free-Reply Autonomy**:
      - Keep runtime 100% stateless in memory + static GCS objects (`--max-instances=1`). **NEVER** introduce databases (SQL/NoSQL), Redis, user accounts, or stateful daemons without explicit Product Owner approval.
@@ -58,7 +59,7 @@ scripts/sync_tdcc.py       -> Offline weekly TDCC CSV -> compact JSON builder (i
   3. **Bounded Latency, Batch Offloading & Cache/Quota Hygiene**:
      - Enforce strict per-upstream budgets (`3.5s`–`6s` in `fundamentals.py`, `tdcc.py`, `futures.py`) and degrade missing sections gracefully.
      - Pre-aggregate bulk/geo-gated Taiwan feeds (TDCC weekly CSV) offline via `asia-east1` Cloud Build into compact GCS JSON — **NEVER** download bulk CSVs synchronously on user requests.
-     - Never cache partial `F` responses in the `600s` `ResponseCache` (`fundamentals.is_cache_complete()`), and ALWAYS call `rate_limiter.release_group_slot()` on command failures.
+     - Never cache partial `F` or `R` responses in the `600s` `ResponseCache` (`fundamentals.is_cache_complete()`, `rankings.is_cache_complete()`), and ALWAYS call `rate_limiter.release_group_slot()` on command failures.
   4. **Determinism, Dual-Mode Charts & Market/UX Fidelity**:
      - Extract non-trivial math/parsing (`split_line_at_ref`, `_compute_margin_cost`, `parse_tdcc_csv`, `merge_snapshot`) into pure helpers and inject explicit `now` into time-dependent logic (`RateLimiter`, `ResponseCache`, TAIFEX sessions).
      - Publish all PNGs via `chart_storage.publish_chart()` (GCS upload + `/tmp` cleanup, local `/charts/{uuid}.png` fallback).
