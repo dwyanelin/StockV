@@ -164,7 +164,7 @@ def test_parse_daily_quotes_and_loader_paths(monkeypatch):
     assert calls["n"] == 2 and ok2 is True and qs2 == qs
 
     # Stale cache fallback when both upstream fail
-    rankings._quote_cache.loaded_at = 0.0
+    rankings._quote_cache.loaded_at = time.monotonic() - rankings._QUOTE_CACHE_TTL - 10.0
     monkeypatch.setattr(rankings, "_fetch_json_list", lambda url: [])
     qs_stale, dt_stale, ok_stale = rankings._load_daily_quotes()
     assert len(qs_stale) == 3 and dt_stale == "2026/12/31" and ok_stale is False
