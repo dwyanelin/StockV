@@ -4,7 +4,7 @@ Authoritative engineering rulebook for **StockV**. Every contributor and AI agen
 
 ## 1. Project Context & Language Policy
 - **Product**: Stateless LINE stock & multi-asset analytics bot (`@564vgteu`) delivering instant dark-mode Flex cards and TradingView-inspired charts in 1-on-1 DMs and group chats — zero login, zero database, and zero paid push messages.
-  - **Commands**: `#` (quick quote; bare query in 1-on-1 DMs), `P` (intraday & `P外匯` FX overview), `K`/`KW`/`KM` (6mo/2y/5y candlesticks), `T` (TWSE/TPEx/market institutional flows + TDCC whale dispersion), `D` (dividend policy & yield), `F` (valuation, ROE, EV/EBITDA, monthly revenue, FIFO margin cost & maintenance ratio), `R`/`排行` (18 post-market Taiwan full-market leaderboards + hub), and `help`/`指令`.
+  - **Commands**: `#` (quick quote; bare query in 1-on-1 DMs), `P` (intraday & `P外匯` FX overview), `K`/`KW`/`KM` (6mo/2y/5y candlesticks), `T` (TWSE/TPEx/market institutional flows + TDCC whale dispersion), `D` (dividend policy & yield), `F` (valuation, ROE, EV/EBITDA, monthly revenue, FIFO margin cost & maintenance ratio), `R`/`排行` (22 post-market Taiwan full-market leaderboards + hub), and `help`/`指令`.
   - **Assets**: Taiwan equities & ETFs (`TWSE`/`TPEx`/`ESB`), 380+ TAIFEX futures (`日盤`/`夜盤`), US equities/ETFs, global indices & US index futures, FX, crypto, and commodities.
 - **Language Policy**:
   - Communicate with the user and write user-facing LINE Flex/Text UI copy in **Taiwan Traditional Chinese (`zh-TW`)**, using native Taiwan market terminology (`本益比`, `淨值比`, `殖利率`, `三大法人`, `外資/投信/自營商`, `集保大戶`, `融資/融券`, `維持率`, `日盤/夜盤`, `張`/`口`/`億元`, `金融不適用`).
@@ -39,7 +39,7 @@ app/guardrails.py          -> Atomic thread-safe RateLimiter (4s user, 30s group
 app/stock/data.py          -> 5-stage symbol resolver, Yahoo/TAIFEX quotes, 13:30 TW close capture, K-line backfill, dividends
 app/stock/fundamentals.py  -> Bounded-budget TWSE/TPEx snapshots + parallel Yahoo (.info ROE/EV-EBITDA) & FinMind FIFO margin cost
 app/stock/institutional.py -> TWSE (T86, MI_QFIIS, BFI82U) & TPEx (3itrade) 10-day institutional flows + TDCC dispersion join
-app/stock/rankings.py      -> 18 post-market TWSE+TPEx ordinary-stock leaderboards (movers, institutional/TDCC whales, margin/fundamentals)
+app/stock/rankings.py      -> 22 post-market TWSE+TPEx ordinary-stock leaderboards (tick-exact limit-tiered movers, price/flow leaders, institutional/TDCC whales, margin/fundamentals)
 app/stock/futures.py       -> Dynamic 380+ TAIFEX catalog (12h cache), day/night session selector, cross-midnight 1m ticks
 app/stock/tdcc.py          -> TDCC CSV parser, idempotent WoW snapshot merger, and 6h cached runtime GCS JSON loader
 app/stock/tw_directory.py  -> Parallel TWSE/TPEx/ESB directory (12h cache), globally unique short names, prefix search

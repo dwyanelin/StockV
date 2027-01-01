@@ -1,7 +1,9 @@
 """Post-market Taiwan full-market ranking engine (TWSE + TPEx merged).
 
-Provides 18 zero-DB, stateless ranking boards across three pillars:
-- Price & Volume Movers (5): high price, top gainers, top losers, trade value, volume.
+Provides 22 zero-DB, stateless ranking boards across three pillars:
+- Price & Volume Movers (9): high price, trade value, volume, top gainers/losers
+  (with exact TWSE/TPEx tick-size limit-up/down tiering tied-broken by trade value),
+  price-change leaders (gain/loss in NTD), and strong-money/weak-money flow momentum.
 - Institutional & TDCC Whale Chips (8): foreign/trust/dealer net buy & sell,
   TDCC >= 1,000-lot whale WoW accumulation & distribution.
 - Margin & Fundamentals (5): margin buying, short/margin ratio, dividend yield,
@@ -20,6 +22,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import date
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 import requests
 
@@ -39,6 +42,16 @@ _LOCK_TIMEOUT_SECONDS = 6.0
 _MIN_MOVER_LOTS = 100.0
 _MIN_SHORT_LOTS = 50.0
 _MIN_REV_YI = 0.5
+_NO_LIMIT_PCT_THRESHOLD = 10.005
+
+_TICK_TIERS: tuple[tuple[Decimal, Decimal], ...] = (
+    (Decimal("10"), Decimal("0.01")),
+    (Decimal("50"), Decimal("0.05")),
+    (Decimal("100"), Decimal("0.10")),
+    (Decimal("500"), Decimal("0.50")),
+    (Decimal("1000"), Decimal("1.00")),
+)
+_TOP_TICK = Decimal("5.00")
 
 HUB_KEY = "HUB"
 _HUB_TRIGGERS = frozenset({"排行", "榜", "榜單", "排行榜", "R榜", "R排行", "榜總覽"})
@@ -76,6 +89,8 @@ class DailyQuote:
     vol_lots: float
     value_yi: float
     date_str: str
+    is_limit_up: bool = False
+    is_limit_down: bool = False
 
 
 @dataclass(frozen=True)
@@ -107,7 +122,7 @@ class _QuoteCache:
 
 
 BOARDS: tuple[BoardSpec, ...] = (
-    # --- Price & Volume Movers (5) ---
+    # --- Price & Volume Movers (9) ---
     BoardSpec(
         key="price",
         title="台股高價股排行",
@@ -115,31 +130,9 @@ BOARDS: tuple[BoardSpec, ...] = (
         category="movers",
         drill_cmd="#",
         metric_label="收盤價",
-        paired_key="value",
+        paired_key="gain_amt",
         note="上市櫃普通股 · 排除 ETF / 興櫃",
         cmd_hint="R高價",
-    ),
-    BoardSpec(
-        key="gainers",
-        title="台股漲幅排行",
-        short_label="漲幅",
-        category="movers",
-        drill_cmd="#",
-        metric_label="漲幅",
-        paired_key="losers",
-        note="上市櫃普通股 · 成交量 ≥ 100 張",
-        cmd_hint="R漲幅",
-    ),
-    BoardSpec(
-        key="losers",
-        title="台股跌幅排行",
-        short_label="跌幅",
-        category="movers",
-        drill_cmd="#",
-        metric_label="跌幅",
-        paired_key="gainers",
-        note="上市櫃普通股 · 成交量 ≥ 100 張",
-        cmd_hint="R跌幅",
     ),
     BoardSpec(
         key="value",
@@ -162,6 +155,72 @@ BOARDS: tuple[BoardSpec, ...] = (
         paired_key="value",
         note="上市櫃普通股 · 排除 ETF / 興櫃",
         cmd_hint="R成交量",
+    ),
+    BoardSpec(
+        key="gainers",
+        title="台股漲幅排行",
+        short_label="漲幅",
+        category="movers",
+        drill_cmd="#",
+        metric_label="漲幅",
+        paired_key="losers",
+        note="上市櫃普通股 · 漲停並列依成交值 · 量 ≥ 100 張",
+        cmd_hint="R漲幅",
+    ),
+    BoardSpec(
+        key="losers",
+        title="台股跌幅排行",
+        short_label="跌幅",
+        category="movers",
+        drill_cmd="#",
+        metric_label="跌幅",
+        paired_key="gainers",
+        note="上市櫃普通股 · 跌停並列依成交值 · 量 ≥ 100 張",
+        cmd_hint="R跌幅",
+    ),
+    BoardSpec(
+        key="gain_amt",
+        title="台股漲價排行",
+        short_label="漲價",
+        category="movers",
+        drill_cmd="#",
+        metric_label="上漲元數",
+        paired_key="loss_amt",
+        note="上市櫃普通股 · 單日上漲金額",
+        cmd_hint="R漲價",
+    ),
+    BoardSpec(
+        key="loss_amt",
+        title="台股跌價排行",
+        short_label="跌價",
+        category="movers",
+        drill_cmd="#",
+        metric_label="下跌元數",
+        paired_key="gain_amt",
+        note="上市櫃普通股 · 單日下跌金額",
+        cmd_hint="R跌價",
+    ),
+    BoardSpec(
+        key="strong_money",
+        title="強勢吸金排行",
+        short_label="強勢吸金",
+        category="movers",
+        drill_cmd="#",
+        metric_label="漲幅 / 成交值",
+        paired_key="weak_money",
+        note="上市櫃普通股 · 漲幅 % × 成交值排序",
+        cmd_hint="R強勢",
+    ),
+    BoardSpec(
+        key="weak_money",
+        title="弱勢殺盤排行",
+        short_label="弱勢殺盤",
+        category="movers",
+        drill_cmd="#",
+        metric_label="跌幅 / 成交值",
+        paired_key="strong_money",
+        note="上市櫃普通股 · 跌幅 % × 成交值排序",
+        cmd_hint="R弱勢",
     ),
     # --- Institutional & TDCC Whale Chips (8) ---
     BoardSpec(
@@ -326,11 +385,23 @@ _STEM_ALIASES: dict[str, str] = {
     "千金股": "price",
     "股價": "price",
     "漲幅": "gainers",
-    "強勢": "gainers",
-    "強勢股": "gainers",
+    "漲停": "gainers",
     "跌幅": "losers",
-    "弱勢": "losers",
-    "弱勢股": "losers",
+    "跌停": "losers",
+    "漲價": "gain_amt",
+    "漲點": "gain_amt",
+    "上漲金額": "gain_amt",
+    "跌價": "loss_amt",
+    "跌點": "loss_amt",
+    "下跌金額": "loss_amt",
+    "強勢": "strong_money",
+    "強勢股": "strong_money",
+    "強勢吸金": "strong_money",
+    "吸金": "strong_money",
+    "弱勢": "weak_money",
+    "弱勢股": "weak_money",
+    "弱勢殺盤": "weak_money",
+    "殺盤": "weak_money",
     "成交值": "value",
     "成交金額": "value",
     "金額": "value",
@@ -394,10 +465,20 @@ _EXACT_PHRASES: dict[str, str] = {
     "股價排行": "price",
     "漲幅排行": "gainers",
     "漲幅榜": "gainers",
-    "強勢股排行": "gainers",
+    "漲停排行": "gainers",
     "跌幅排行": "losers",
     "跌幅榜": "losers",
-    "弱勢股排行": "losers",
+    "跌停排行": "losers",
+    "漲價排行": "gain_amt",
+    "漲點排行": "gain_amt",
+    "跌價排行": "loss_amt",
+    "跌點排行": "loss_amt",
+    "強勢吸金": "strong_money",
+    "強勢吸金排行": "strong_money",
+    "強勢股排行": "strong_money",
+    "弱勢殺盤": "weak_money",
+    "弱勢殺盤排行": "weak_money",
+    "弱勢股排行": "weak_money",
     "成交值排行": "value",
     "成交金額排行": "value",
     "成交量排行": "volume",
@@ -518,10 +599,52 @@ def _fmt_roc_date(raw: str) -> str:
     return s
 
 
+def _tick_size(price: Decimal) -> Decimal:
+    """Official TWSE/TPEx ordinary-stock minimum price tick for a given price level."""
+    for upper, tick in _TICK_TIERS:
+        if price < upper:
+            return tick
+    return _TOP_TICK
+
+
+def tw_limit_up(prev_close: float) -> float:
+    """Exact TWSE/TPEx ordinary-stock limit-up price: floor_to_tick(prev_close * 1.10)."""
+    raw = Decimal(str(round(prev_close, 4))) * Decimal("1.10")
+    tick = _tick_size(raw)
+    return float((raw / tick).to_integral_value(rounding=ROUND_FLOOR) * tick)
+
+
+def tw_limit_down(prev_close: float) -> float:
+    """Exact TWSE/TPEx ordinary-stock limit-down price: ceil_to_tick(prev_close * 0.90)."""
+    raw = Decimal(str(round(prev_close, 4))) * Decimal("0.90")
+    tick = _tick_size(raw)
+    return float((raw / tick).to_integral_value(rounding=ROUND_CEILING) * tick)
+
+
+def _limit_status(close: float, change: float | None, change_pct: float | None) -> tuple[bool, bool]:
+    """Return (is_limit_up, is_limit_down) for normal ±10% TWSE/TPEx ordinary stocks."""
+    if change is None or change_pct is None:
+        return False, False
+    prev = close - change
+    if prev <= 0:
+        return False, False
+    if change > 0 and change_pct <= _NO_LIMIT_PCT_THRESHOLD:
+        return abs(close - tw_limit_up(prev)) < 1e-4, False
+    if change < 0 and change_pct >= -_NO_LIMIT_PCT_THRESHOLD:
+        return False, abs(close - tw_limit_down(prev)) < 1e-4
+    return False, False
+
+
 def _fmt_price(val: float) -> str:
     if val >= 1000 and val == int(val):
         return f"{val:,.0f}"
     return f"{val:,.2f}"
+
+
+def _fmt_signed_delta(val: float) -> str:
+    if val == int(val):
+        return f"{val:+,.0f}"
+    return f"{val:+,.2f}".rstrip("0")
 
 
 def _fmt_lots(lots: float, signed: bool = False) -> str:
@@ -580,6 +703,7 @@ def _parse_daily_quotes(
             prev = close - change
             if prev > 0:
                 pct = change / prev * 100.0
+        limit_up, limit_down = _limit_status(close, change, pct)
         vol_lots = (shares / 1000.0) if (shares is not None and shares > 0) else 0.0
         val_yi = (amount / 1e8) if (amount is not None and amount > 0) else 0.0
         quotes.append(
@@ -593,6 +717,8 @@ def _parse_daily_quotes(
                 vol_lots=vol_lots,
                 value_yi=val_yi,
                 date_str=d_str,
+                is_limit_up=limit_up,
+                is_limit_down=limit_down,
             )
         )
 
@@ -673,6 +799,34 @@ def _load_daily_quotes(budget: float | None = None) -> tuple[list[DailyQuote], s
         _quote_lock.release()
 
 
+def _gainer_sort_key(q: DailyQuote) -> tuple[int, float, float, float]:
+    """Tier 0: no-limit IPO (>10%); Tier 1: exact limit-up (by value_yi); Tier 2: regular gainers."""
+    pct = q.change_pct or 0.0
+    if pct > _NO_LIMIT_PCT_THRESHOLD:
+        return (0, -pct, -q.value_yi, -(q.change or 0.0))
+    if q.is_limit_up:
+        return (1, 0.0, -q.value_yi, -(q.change or 0.0))
+    return (2, -round(pct, 2), -q.value_yi, -(q.change or 0.0))
+
+
+def _loser_sort_key(q: DailyQuote) -> tuple[int, float, float, float]:
+    """Tier 0: no-limit IPO (<-10%); Tier 1: exact limit-down (by value_yi); Tier 2: regular losers."""
+    pct = q.change_pct or 0.0
+    if pct < -_NO_LIMIT_PCT_THRESHOLD:
+        return (0, pct, -q.value_yi, -abs(q.change or 0.0))
+    if q.is_limit_down:
+        return (1, 0.0, -q.value_yi, -abs(q.change or 0.0))
+    return (2, round(pct, 2), -q.value_yi, -abs(q.change or 0.0))
+
+
+def _pct_or_limit_label(q: DailyQuote) -> str:
+    if q.is_limit_up:
+        return "漲停"
+    if q.is_limit_down:
+        return "跌停"
+    return _fmt_signed_pct(q.change_pct)
+
+
 def _rank_movers(
     board: BoardSpec,
     quotes: list[DailyQuote],
@@ -690,7 +844,7 @@ def _rank_movers(
                 name=q.name,
                 market=q.market,
                 primary_text=_fmt_price(q.close),
-                secondary_text=_fmt_signed_pct(q.change_pct),
+                secondary_text=_pct_or_limit_label(q),
                 tone=_tone_from_change(q.change_pct),
             )
             for i, q in enumerate(ranked, 1)
@@ -700,15 +854,15 @@ def _rank_movers(
             q for q in quotes
             if q.vol_lots >= _MIN_MOVER_LOTS and q.change_pct is not None and q.change_pct > 0
         ]
-        ranked = sorted(cands, key=lambda q: (-(q.change_pct or 0.0), -q.value_yi))[:top_n]
+        ranked = sorted(cands, key=_gainer_sort_key)[:top_n]
         entries = [
             RankingEntry(
                 rank=i,
                 code=q.code,
                 name=q.name,
                 market=q.market,
-                primary_text=_fmt_signed_pct(q.change_pct),
-                secondary_text=f"{_fmt_price(q.close)} · {_fmt_lots(q.vol_lots)}",
+                primary_text=_pct_or_limit_label(q),
+                secondary_text=f"{_fmt_price(q.close)} · {_fmt_yi(q.value_yi)}",
                 tone="up",
             )
             for i, q in enumerate(ranked, 1)
@@ -718,15 +872,93 @@ def _rank_movers(
             q for q in quotes
             if q.vol_lots >= _MIN_MOVER_LOTS and q.change_pct is not None and q.change_pct < 0
         ]
-        ranked = sorted(cands, key=lambda q: ((q.change_pct or 0.0), -q.value_yi))[:top_n]
+        ranked = sorted(cands, key=_loser_sort_key)[:top_n]
         entries = [
             RankingEntry(
                 rank=i,
                 code=q.code,
                 name=q.name,
                 market=q.market,
-                primary_text=_fmt_signed_pct(q.change_pct),
-                secondary_text=f"{_fmt_price(q.close)} · {_fmt_lots(q.vol_lots)}",
+                primary_text=_pct_or_limit_label(q),
+                secondary_text=f"{_fmt_price(q.close)} · {_fmt_yi(q.value_yi)}",
+                tone="down",
+            )
+            for i, q in enumerate(ranked, 1)
+        ]
+    elif key == "gain_amt":
+        cands = [q for q in quotes if q.vol_lots > 0 and q.change is not None and q.change > 0]
+        ranked = sorted(cands, key=lambda q: (-(q.change or 0.0), -q.value_yi))[:top_n]
+        entries = [
+            RankingEntry(
+                rank=i,
+                code=q.code,
+                name=q.name,
+                market=q.market,
+                primary_text=_fmt_signed_delta(q.change or 0.0),
+                secondary_text=f"{_fmt_price(q.close)} ({_pct_or_limit_label(q)})",
+                tone="up",
+            )
+            for i, q in enumerate(ranked, 1)
+        ]
+    elif key == "loss_amt":
+        cands = [q for q in quotes if q.vol_lots > 0 and q.change is not None and q.change < 0]
+        ranked = sorted(cands, key=lambda q: ((q.change or 0.0), -q.value_yi))[:top_n]
+        entries = [
+            RankingEntry(
+                rank=i,
+                code=q.code,
+                name=q.name,
+                market=q.market,
+                primary_text=_fmt_signed_delta(q.change or 0.0),
+                secondary_text=f"{_fmt_price(q.close)} ({_pct_or_limit_label(q)})",
+                tone="down",
+            )
+            for i, q in enumerate(ranked, 1)
+        ]
+    elif key == "strong_money":
+        cands = [
+            q for q in quotes
+            if q.value_yi > 0 and q.change_pct is not None and q.change_pct > 0
+        ]
+        ranked = sorted(
+            cands,
+            key=lambda q: (
+                -((10.0 if q.is_limit_up else (q.change_pct or 0.0)) * q.value_yi),
+                -q.value_yi,
+            ),
+        )[:top_n]
+        entries = [
+            RankingEntry(
+                rank=i,
+                code=q.code,
+                name=q.name,
+                market=q.market,
+                primary_text=_pct_or_limit_label(q),
+                secondary_text=f"{_fmt_yi(q.value_yi)} · {_fmt_price(q.close)}",
+                tone="up",
+            )
+            for i, q in enumerate(ranked, 1)
+        ]
+    elif key == "weak_money":
+        cands = [
+            q for q in quotes
+            if q.value_yi > 0 and q.change_pct is not None and q.change_pct < 0
+        ]
+        ranked = sorted(
+            cands,
+            key=lambda q: (
+                ((-10.0 if q.is_limit_down else (q.change_pct or 0.0)) * q.value_yi),
+                -q.value_yi,
+            ),
+        )[:top_n]
+        entries = [
+            RankingEntry(
+                rank=i,
+                code=q.code,
+                name=q.name,
+                market=q.market,
+                primary_text=_pct_or_limit_label(q),
+                secondary_text=f"{_fmt_yi(q.value_yi)} · {_fmt_price(q.close)}",
                 tone="down",
             )
             for i, q in enumerate(ranked, 1)
@@ -741,7 +973,7 @@ def _rank_movers(
                 name=q.name,
                 market=q.market,
                 primary_text=_fmt_yi(q.value_yi),
-                secondary_text=f"{_fmt_price(q.close)} ({_fmt_signed_pct(q.change_pct)})",
+                secondary_text=f"{_fmt_price(q.close)} ({_pct_or_limit_label(q)})",
                 tone=_tone_from_change(q.change_pct),
             )
             for i, q in enumerate(ranked, 1)
@@ -756,7 +988,7 @@ def _rank_movers(
                 name=q.name,
                 market=q.market,
                 primary_text=_fmt_lots(q.vol_lots),
-                secondary_text=f"{_fmt_price(q.close)} ({_fmt_signed_pct(q.change_pct)})",
+                secondary_text=f"{_fmt_price(q.close)} ({_pct_or_limit_label(q)})",
                 tone=_tone_from_change(q.change_pct),
             )
             for i, q in enumerate(ranked, 1)

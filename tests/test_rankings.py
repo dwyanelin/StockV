@@ -39,7 +39,16 @@ def test_ordinary_stock_and_command_resolution():
     assert rankings.resolve_command("榜高價") == "price"
     assert rankings.resolve_command("千金股") == "price"
     assert rankings.resolve_command("R漲幅") == "gainers"
+    assert rankings.resolve_command("漲停排行") == "gainers"
     assert rankings.resolve_command("跌幅排行") == "losers"
+    assert rankings.resolve_command("R漲價") == "gain_amt"
+    assert rankings.resolve_command("漲點排行") == "gain_amt"
+    assert rankings.resolve_command("R跌價") == "loss_amt"
+    assert rankings.resolve_command("跌價排行") == "loss_amt"
+    assert rankings.resolve_command("R強勢") == "strong_money"
+    assert rankings.resolve_command("強勢吸金") == "strong_money"
+    assert rankings.resolve_command("R弱勢") == "weak_money"
+    assert rankings.resolve_command("弱勢殺盤") == "weak_money"
     assert rankings.resolve_command("R成交值") == "value"
     assert rankings.resolve_command("R成交量") == "volume"
     assert rankings.resolve_command("R外資") == "foreign_buy"
@@ -68,7 +77,7 @@ def test_ordinary_stock_and_command_resolution():
     assert rankings.resolve_board_key("unknown_board") is None
 
     # Every board spec is structurally sound and round-trips cleanly
-    assert len(rankings.BOARDS) == 18
+    assert len(rankings.BOARDS) == 22
     for board in rankings.BOARDS:
         assert rankings.board_spec(board.key) is board
         assert rankings.board_spec(board.paired_key) is not None
@@ -79,7 +88,7 @@ def test_ordinary_stock_and_command_resolution():
 
     grouped = rankings.boards_by_category()
     assert [c for c, _, _ in grouped] == ["movers", "chip", "fundamental"]
-    assert sum(len(bs) for _, _, bs in grouped) == 18
+    assert sum(len(bs) for _, _, bs in grouped) == 22
 
 
 def test_formatting_and_date_helpers():
@@ -96,6 +105,11 @@ def test_formatting_and_date_helpers():
     assert rankings._fmt_price(4280.0) == "4,280"
     assert rankings._fmt_price(1050.5) == "1,050.50"
     assert rankings._fmt_price(88.25) == "88.25"
+
+    assert rankings._fmt_signed_delta(170.0) == "+170"
+    assert rankings._fmt_signed_delta(-120.0) == "-120"
+    assert rankings._fmt_signed_delta(20.5) == "+20.5"
+    assert rankings._fmt_signed_delta(-4.65) == "-4.65"
 
     assert rankings._fmt_lots(500) == "500張"
     assert rankings._fmt_lots(12500) == "1.25萬張"
@@ -114,6 +128,30 @@ def test_formatting_and_date_helpers():
     assert rankings._tone_from_change(0.0) == "neutral"
     assert rankings._tone_from_change(1.5) == "up"
     assert rankings._tone_from_change(-1.5) == "down"
+
+
+def test_tw_tick_size_limit_up_and_down():
+    # Official TWSE 6-tier tick sizes & examples
+    assert rankings.tw_limit_up(2.10) == pytest.approx(2.31)       # <10: 0.01
+    assert rankings.tw_limit_down(2.10) == pytest.approx(1.89)
+    assert rankings.tw_limit_up(47.35) == pytest.approx(52.00)     # 50-100: 0.10 floor
+    assert rankings.tw_limit_down(47.35) == pytest.approx(42.65)   # 10-50: 0.05 ceil
+    assert rankings.tw_limit_up(95.5) == pytest.approx(105.0)      # 100-500: 0.50 floor
+    assert rankings.tw_limit_down(95.5) == pytest.approx(86.0)     # 50-100: 0.10 ceil
+    assert rankings.tw_limit_up(600.0) == pytest.approx(660.0)     # 500-1000: 1.00
+    assert rankings.tw_limit_down(600.0) == pytest.approx(540.0)
+    assert rankings.tw_limit_up(1705.0) == pytest.approx(1875.0)   # >=1000: 5.00 (智邦 +9.97%)
+    assert rankings.tw_limit_down(1705.0) == pytest.approx(1535.0)
+
+    # _limit_status edge cases
+    assert rankings._limit_status(1875.0, 170.0, 9.9707) == (True, False)
+    assert rankings._limit_status(2.31, 0.21, 10.0) == (True, False)
+    assert rankings._limit_status(1535.0, -170.0, -9.9707) == (False, True)
+    assert rankings._limit_status(145.0, 45.0, 45.0) == (False, False)    # no-limit IPO surge
+    assert rankings._limit_status(75.0, -25.0, -25.0) == (False, False)   # no-limit IPO plunge
+    assert rankings._limit_status(100.0, None, None) == (False, False)
+    assert rankings._limit_status(100.0, 100.0, 0.0) == (False, False)    # prev == 0
+    assert rankings._limit_status(100.0, 0.0, 0.0) == (False, False)
 
 
 def test_parse_daily_quotes_and_loader_paths(monkeypatch):
@@ -230,33 +268,72 @@ def test_double_checked_cache_inside_lock(monkeypatch):
 
 def test_all_mover_boards(monkeypatch):
     quotes = [
-        rankings.DailyQuote("5274", "信驊", "TPEX", 4280.0, 180.0, 4.39, 500.0, 21.4, "2026/12/31"),
-        rankings.DailyQuote("2330", "台積電", "TWSE", 1080.0, 20.0, 1.89, 30000.0, 324.0, "2026/12/31"),
-        rankings.DailyQuote("3008", "大立光", "TWSE", 2500.0, -50.0, -1.96, 400.0, 10.0, "2026/12/31"),
-        rankings.DailyQuote("2603", "長榮", "TWSE", 220.0, 20.0, 10.0, 80000.0, 176.0, "2026/12/31"),
-        rankings.DailyQuote("9999", "低量飆股", "TPEX", 50.0, 4.5, 9.89, 20.0, 0.01, "2026/12/31"),  # < 100 lots filtered
-        rankings.DailyQuote("8888", "暴跌股", "TPEX", 80.0, -8.0, -9.09, 5000.0, 4.0, "2026/12/31"),
+        # No-limit IPO surge (+35%) & plunge (-20%)
+        rankings.DailyQuote("7901", "新掛牌", "TPEX", 135.0, 35.0, 35.0, 2000.0, 2.7, "2026/12/31", False, False),
+        rankings.DailyQuote("7902", "蜜月殺", "TPEX", 80.0, -20.0, -20.0, 1500.0, 1.2, "2026/12/31", False, False),
+        # Limit-up stocks: 智邦 (+9.97%, 110億) must beat 綠河-KY (+10.00%, 0.004億)!
+        rankings.DailyQuote("2345", "智邦", "TWSE", 1875.0, 170.0, 9.97, 5858.0, 109.8, "2026/12/31", True, False),
+        rankings.DailyQuote("8444", "綠河-KY", "TPEX", 2.31, 0.21, 10.00, 166.0, 0.004, "2026/12/31", True, False),
+        # Regular gainer & high-priced stocks
+        rankings.DailyQuote("5274", "信驊", "TPEX", 4280.0, 250.0, 6.20, 80.0, 34.2, "2026/12/31", False, False),
+        rankings.DailyQuote("2330", "台積電", "TWSE", 1080.0, 50.0, 4.85, 30000.0, 324.0, "2026/12/31", False, False),
+        # Limit-down & regular loser
+        rankings.DailyQuote("3008", "大立光", "TWSE", 2500.0, -150.0, -5.66, 400.0, 10.0, "2026/12/31", False, False),
+        rankings.DailyQuote("8888", "大跌停", "TWSE", 180.0, -20.0, -10.00, 5000.0, 9.0, "2026/12/31", False, True),
+        rankings.DailyQuote("8889", "重跌停", "TPEX", 905.0, -100.0, -9.95, 2000.0, 18.1, "2026/12/31", False, True),
+        # < 100 lots filtered out of gainers/losers (but still eligible for gain_amt/price!)
+        rankings.DailyQuote("9999", "低量飆股", "TPEX", 50.0, 4.5, 9.89, 20.0, 0.01, "2026/12/31", True, False),
     ]
     monkeypatch.setattr(rankings, "_load_daily_quotes", lambda: (quotes, "2026/12/31", True))
 
     r_price = rankings.fetch("price", top_n=3)
-    assert [e.code for e in r_price.entries] == ["5274", "3008", "2330"]
+    assert [e.code for e in r_price.entries] == ["5274", "3008", "2345"]
     assert r_price.entries[0].primary_text == "4,280"
+    assert r_price.entries[2].secondary_text == "漲停"
     assert r_price.as_of == "盤後 2026/12/31"
     assert rankings.is_cache_complete("price") is True
 
+    # Gainers: Tier 0 IPO (7901) -> Tier 1 limit-up by value_yi (2345 > 8444) -> Tier 2 regular (2330)
     r_gain = rankings.fetch("gainers", top_n=5)
-    assert "9999" not in [e.code for e in r_gain.entries]
-    assert r_gain.entries[0].code == "2603"
+    assert [e.code for e in r_gain.entries] == ["7901", "2345", "8444", "2330"]
+    assert r_gain.entries[0].primary_text == "+35.00%"
+    assert r_gain.entries[1].primary_text == "漲停"
+    assert "109.8億" in r_gain.entries[1].secondary_text
+    assert r_gain.entries[2].primary_text == "漲停"
 
+    # Losers: Tier 0 IPO (7902) -> Tier 1 limit-down by value_yi (8889 > 8888) -> Tier 2 regular (3008)
     r_lose = rankings.fetch("losers", top_n=5)
-    assert [e.code for e in r_lose.entries] == ["8888", "3008"]
+    assert [e.code for e in r_lose.entries] == ["7902", "8889", "8888", "3008"]
+    assert r_lose.entries[1].primary_text == "跌停"
+    assert r_lose.entries[2].primary_text == "跌停"
+
+    # Gain/Loss amount in NTD (includes 信驊 80 lots since vol_lots > 0)
+    r_gamt = rankings.fetch("gain_amt", top_n=3)
+    assert [e.code for e in r_gamt.entries] == ["5274", "2345", "2330"]
+    assert r_gamt.entries[0].primary_text == "+250"
+    assert "(漲停)" in r_gamt.entries[1].secondary_text
+
+    r_lamt = rankings.fetch("loss_amt", top_n=3)
+    assert [e.code for e in r_lamt.entries] == ["3008", "8889", "8888"]
+    assert r_lamt.entries[0].primary_text == "-150"
+    assert "(跌停)" in r_lamt.entries[1].secondary_text
+
+    # Strong money (eff_pct * value_yi): 台積電 4.85*324=1571 > 智邦 10*109.8=1098 > 信驊 6.2*34.2=212
+    r_sm = rankings.fetch("strong_money", top_n=3)
+    assert [e.code for e in r_sm.entries] == ["2330", "2345", "5274"]
+    assert r_sm.entries[1].primary_text == "漲停"
+    assert "109.8億" in r_sm.entries[1].secondary_text
+
+    # Weak money: 8889 (-10*18.1=-181) < 8888 (-10*9=-90) < 3008 (-5.66*10=-56.6)
+    r_wm = rankings.fetch("weak_money", top_n=3)
+    assert [e.code for e in r_wm.entries] == ["8889", "8888", "3008"]
+    assert r_wm.entries[0].primary_text == "跌停"
 
     r_val = rankings.fetch("value", top_n=3)
-    assert [e.code for e in r_val.entries] == ["2330", "2603", "5274"]
+    assert [e.code for e in r_val.entries] == ["2330", "2345", "5274"]
 
     r_vol = rankings.fetch("volume", top_n=3)
-    assert [e.code for e in r_vol.entries] == ["2603", "2330", "8888"]
+    assert [e.code for e in r_vol.entries] == ["2330", "2345", "8888"]
 
     # Empty data raises RankingDataUnavailable
     monkeypatch.setattr(rankings, "_load_daily_quotes", lambda: ([], "", False))
