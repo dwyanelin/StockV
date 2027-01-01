@@ -309,7 +309,7 @@ def test_ranking_hub_and_ranking_cards():
     from app.stock import rankings
 
     hub = flex.ranking_hub_card()
-    assert "18 張榜單" in hub.alt_text
+    assert "22 張榜單" in hub.alt_text
     assert hub.quick_reply is not None
     hub_dict = hub.contents.to_dict()
     # Every button on the hub must emit a valid MessageAction parsed by main._parse_command
@@ -326,7 +326,7 @@ def test_ranking_hub_and_ranking_cards():
                 _collect(item, out)
 
     _collect(hub_dict, actions)
-    assert len(actions) == 18
+    assert len(actions) == 22
     for act in actions:
         assert act["type"] == "message"
         parsed = main._parse_command(act["text"])

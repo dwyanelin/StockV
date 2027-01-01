@@ -311,7 +311,7 @@ def _execute_and_reply(event, kind: str, query: str, is_group: bool) -> None:
     except rankings.RankingNotFoundError:
         rate_limiter.release_group_slot(group_id, kind, target_key)
         messages = [TextMessage(
-            text="❓ 查無此排行榜，請輸入「排行」查看全部 18 張榜單。")]
+            text=f"❓ 查無此排行榜，請輸入「排行」查看全部 {len(rankings.BOARDS)} 張榜單。")]
     except rankings.RankingDataUnavailable:
         rate_limiter.release_group_slot(group_id, kind, target_key)
         messages = [TextMessage(

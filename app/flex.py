@@ -964,7 +964,7 @@ def _tone_color(tone: str) -> str:
 
 
 def ranking_hub_card() -> FlexMessage:
-    """Interactive dark-mode hub linking to all 18 post-market Taiwan ranking boards."""
+    """Interactive dark-mode hub linking to all post-market Taiwan ranking boards."""
     rows: list[dict] = [
         _header_row("台股盤後排行榜", f"{len(rankings.BOARDS)} 榜", "總覽"),
         {
@@ -979,9 +979,13 @@ def ranking_hub_card() -> FlexMessage:
     for cat, title, boards in rankings.boards_by_category():
         rows.append({"type": "separator", "color": _BORDER})
         rows.append({"type": "text", "text": title, "size": "xs", "weight": "bold", "color": _ACCENT})
-        cols = 2 if cat == "chip" else 3
-        for start in range(0, len(boards), cols):
-            chunk = boards[start : start + cols]
+        if cat == "movers":
+            # Row 1: 高價股 / 成交值 / 成交量 (3 cols); Rows 2-4: symmetric pairs (2 cols)
+            chunks = [boards[:3]] + [boards[i : i + 2] for i in range(3, len(boards), 2)]
+        else:
+            cols = 2 if cat == "chip" else 3
+            chunks = [boards[i : i + cols] for i in range(0, len(boards), cols)]
+        for chunk in chunks:
             rows.append(
                 {
                     "type": "box",
@@ -995,7 +999,7 @@ def ranking_hub_card() -> FlexMessage:
     rows.append(
         {
             "type": "text",
-            "text": "也可直接輸入 R高價、榜漲幅、外資買超、高殖利率等指令直達。",
+            "text": "也可直接輸入 R高價、R漲幅、R漲價、R強勢、外資買超、高殖利率等指令直達。",
             "size": "xxs",
             "color": _MUTED,
             "wrap": True,
@@ -1018,14 +1022,14 @@ def ranking_hub_card() -> FlexMessage:
         items=[
             QuickReplyItem(action=MessageAction(label="高價股", text="R高價")),
             QuickReplyItem(action=MessageAction(label="漲幅排行", text="R漲幅")),
-            QuickReplyItem(action=MessageAction(label="成交值", text="R成交值")),
+            QuickReplyItem(action=MessageAction(label="漲價排行", text="R漲價")),
+            QuickReplyItem(action=MessageAction(label="強勢吸金", text="R強勢")),
             QuickReplyItem(action=MessageAction(label="外資買超", text="R外資買")),
-            QuickReplyItem(action=MessageAction(label="大戶週增", text="R大戶增")),
             QuickReplyItem(action=MessageAction(label="高殖利率", text="R殖利率")),
         ]
     )
     return FlexMessage(
-        alt_text="台股盤後排行榜總覽（18 張榜單）",
+        alt_text=f"台股盤後排行榜總覽（{len(rankings.BOARDS)} 張榜單）",
         contents=FlexContainer.from_dict(bubble),
         quick_reply=quick_reply,
     )
@@ -1206,7 +1210,7 @@ def help_card() -> FlexMessage:
                 _cmd_row("T", "三大法人（上市/上櫃/大盤）", "例：T2330、T元太、T台股"),
                 _cmd_row("D", "歷年股利政策與殖利率", "例：D2330、D0050、DAAPL"),
                 _cmd_row("F", "基本面（估值/月營收/資券）", "例：F2330、F玉晶光、FAAPL"),
-                _cmd_row("R / 榜", "台股盤後全市場排行 (18 榜)", "例：排行、R高價、R外資買、高殖利率"),
+                _cmd_row("R / 榜", f"台股盤後全市場排行 ({len(rankings.BOARDS)} 榜)", "例：排行、R漲幅、R漲價、R強勢、R外資買"),
                 {"type": "separator", "color": _BORDER},
                 {"type": "text", "text": "點圖表看原圖，點卡片下方按鈕可一鍵切換所有視圖。", "size": "xxs", "color": _MUTED, "wrap": True},
             ],
